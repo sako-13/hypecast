@@ -1,8 +1,8 @@
 import { useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Film, RefreshCw, UploadCloud, Zap } from 'lucide-react';
+import { Film, Maximize2, Minimize2, RefreshCw, UploadCloud, Zap } from 'lucide-react';
 import type { LoadedVideo, Mode, Segment } from '../lib/types';
 import { fmtBytes } from '../lib/format';
-import { emotionStyle } from '../lib/emotions';
+import { emotionStyle, steeringDial } from '../lib/emotions';
 import { EmotionTag } from './EmotionTag';
 
 const ACCEPT = ['video/mp4', 'video/webm'];
@@ -29,6 +29,8 @@ export function VideoStage({
   video, videoRef, onFile, onRejected, current, speaking, mode, hasCommentary, onTogglePlay, locked, children,
 }: Props) {
   const [drag, setDrag] = useState(false);
+  const [portrait, setPortrait] = useState(false);
+  const [zoom, setZoom] = useState(true);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const handleFiles = (files: FileList | null) => {
@@ -59,7 +61,11 @@ export function VideoStage({
 
       {video ? (
         <>
-          <video ref={videoRef} src={video.url} className="video" playsInline onClick={onTogglePlay} />
+          <video
+            ref={videoRef} src={video.url} playsInline onClick={onTogglePlay}
+            className={`video ${portrait && zoom ? 'is-zoomed' : ''}`}
+            onLoadedMetadata={(e) => setPortrait(e.currentTarget.videoHeight > e.currentTarget.videoWidth)}
+          />
 
           {/* broadcast bug */}
           <div className="bug">
@@ -74,6 +80,11 @@ export function VideoStage({
 
           <div className="stage-top-right">
             <span className="chip"><Film size={12} /> {video.name} · {fmtBytes(video.size)}</span>
+            {portrait && (
+              <button className="ghost-btn" onClick={() => setZoom((z) => !z)} title="Portrait clip: zoom into the action">
+                {zoom ? <Minimize2 size={13} /> : <Maximize2 size={13} />} {zoom ? 'Fit' : 'Zoom'}
+              </button>
+            )}
             <button className="ghost-btn" onClick={() => inputRef.current?.click()} disabled={locked}>
               <RefreshCw size={13} /> Replace
             </button>
@@ -95,6 +106,12 @@ export function VideoStage({
                 </span>
                 {current.event && <span className="lt-event">{current.event}</span>}
                 <EmotionTag emotion={current.emotion} />
+                {(() => {
+                  const d = steeringDial(current.emotion, current.intensity);
+                  return mode === 'steered' && d
+                    ? <span className="lt-steer mono">STEER · {d.dial} {d.gain.toFixed(2)}</span>
+                    : <span className="lt-steer is-off mono">STEER · OFF</span>;
+                })()}
               </div>
               <p className="lt-text">
                 {words.map((w, i) => (

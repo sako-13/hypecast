@@ -642,3 +642,32 @@ kbd {
   .sidebar { position: static; height: auto; }
   .stage { max-height: none; min-height: 0; }
 }
+
+/* ---------- PRESENTATION STABILIZATION ---------- */
+.stage { max-height: calc(100vh - 54px - 420px); min-height: 340px; }
+.video { transition: transform .35s cubic-bezier(.2,.8,.2,1); }
+.video.is-zoomed { transform: scale(2.05); }
+.timeline { border-color: color-mix(in srgb, var(--tl, var(--lime)) 25%, var(--border)); }
+.timeline .panel-title { color: var(--text); font-size: 11.5px; }
+.tl-track { height: 130px; }
+.tl-line { stroke-width: 3; }
+
+.steer-readout {
+  display: grid; grid-template-columns: auto auto 1fr auto; align-items: center; gap: 8px;
+  margin: 10px 0 8px; padding: 8px 10px; border-radius: 8px;
+  background: color-mix(in srgb, var(--emo) 10%, var(--bg)); border: 1px solid color-mix(in srgb, var(--emo) 45%, transparent);
+}
+.steer-readout.is-off { grid-template-columns: auto 1fr; background: var(--bg); border-color: var(--border-2); }
+.steer-k { font-size: 9.5px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); }
+.steer-dial { font-size: 14px; font-weight: 700; color: var(--emo); }
+.is-off .steer-dial { color: var(--muted); font-size: 12px; }
+.steer-gain { height: 6px; border-radius: 4px; background: var(--panel-2); overflow: hidden; }
+.steer-gain span { display: block; height: 100%; background: var(--emo); box-shadow: 0 0 8px var(--emo); transition: width .45s cubic-bezier(.2,.8,.2,1); }
+.steer-v { font-size: 13px; font-weight: 600; }
+.lt-tag .lt-steer { color: #071006; background: var(--emo); font-size: 9.5px; }
+.lt-tag .lt-steer.is-off { background: rgba(255,255,255,0.1); color: #cfd7e6; }
+.now-text { font-size: 16px; }
+.video { z-index: 0; }
+.lower-third, .bug, .stage-top-right, .vmeter { z-index: 3; }
+.tl-event { overflow: hidden; text-overflow: ellipsis; display: block; line-height: 14px; }
+.tl-event svg { display: inline; vertical-align: -1px; margin-right: 3px; }

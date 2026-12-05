@@ -132,7 +132,7 @@ export function IntensityTimeline({ segments, duration, currentTime, mode, highl
               <button
                 key={`ev-${s.id}`}
                 className="tl-hit tl-event"
-                style={{ left: `${(s.start / dur) * 100}%` }}
+                style={{ left: `${(s.start / dur) * 100}%`, maxWidth: `calc(${((s.end - s.start) / dur) * 100}% - 4px)` }}
                 onClick={() => onSeek(s.start)}
                 disabled={disabled}
                 title={`${s.event} · ${fmtTime(s.start)}`}

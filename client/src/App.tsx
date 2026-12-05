@@ -7,7 +7,7 @@ import { VideoStage } from './components/VideoStage';
 import { IntensityTimeline } from './components/IntensityTimeline';
 import { Sidebar } from './components/Sidebar';
 import { PipelineOverlay } from './components/PipelineOverlay';
-import { analyzeVideo, fitScript, synthesizeSegments } from './lib/api';
+import { analyzeVideo, fitScript, getHealth, loadDemoCache, synthesizeSegments, toWire, type BackendHealth } from './lib/api';
 import { useCommentaryEngine } from './lib/useCommentaryEngine';
 import { fmtTime } from './lib/format';
 import { IDLE_STAGES, STAGES, type Phase, type PipelineStages, type StageId, type StageStatus } from './lib/pipeline';
@@ -17,6 +17,9 @@ type SynthCache = Record<Mode, SynthesizedSegment[] | null>;
 const EMPTY_SYNTH: SynthCache = { steered: null, neutral: null };
 const OTHER: Record<Mode, Mode> = { steered: 'neutral', neutral: 'steered' };
 const MODES: Mode[] = ['steered', 'neutral'];
+// Backend limits (hypecast.py)
+const MAX_BYTES = 32 * 1024 * 1024;
+const MAX_SECONDS = 60;
 
 class StageError extends Error {
   stage: StageId;
@@ -45,6 +48,8 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const synthRef = useRef<SynthCache>(EMPTY_SYNTH);
   const segmentsRef = useRef<Segment[]>([]);
+  const rawRef = useRef<unknown[]>([]); // server's exact segments, round-tripped to /api/synthesize
+  const [health, setHealth] = useState<BackendHealth | null | undefined>(undefined);
   synthRef.current = synth;
   segmentsRef.current = segments;
 
@@ -78,6 +83,8 @@ export default function App() {
     engine.clear();
     setSynth(EMPTY_SYNTH);
     setSegments([]);
+    segmentsRef.current = [];
+    rawRef.current = [];
     setStages(IDLE_STAGES);
     setPhase('idle');
     setFailedAt(null);
@@ -173,9 +180,37 @@ export default function App() {
     let stage: StageId = from;
 
     try {
+      // Presentation cache: a previously recorded REAL backend run for this exact clip.
+      if (from === 'analyze') {
+        const cached = await loadDemoCache(video.file);
+        if (signal.aborted) return;
+        if (cached) {
+          const when = new Date(cached.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          setSegments(cached.segments);
+          segmentsRef.current = cached.segments;
+          rawRef.current = cached.raw;
+          setSynth(cached.synth);
+          synthRef.current = cached.synth;
+          setStages({
+            analyze: { status: 'done', detail: `Cached backend run · ${when}` },
+            write: { status: 'done', detail: `${cached.segments.length} commentary lines` },
+            steer: { status: 'done', detail: 'Steered + Neutral tracks (cached)' },
+            prepare: { status: 'active' },
+          });
+          stage = 'prepare';
+          const loaded = await Promise.all(MODES.map((m) => engine.load(m, cached.synth[m])));
+          if (signal.aborted) return;
+          const failedClips = loaded.reduce((n, p) => n + p.failed, 0);
+          setStage('prepare', failedClips ? 'warn' : 'done', failedClips ? `${failedClips} clip(s) failed to load` : 'On air');
+          setPhase('ready');
+          if (videoRef.current?.paused) seek(0);
+          return;
+        }
+      }
+
       // 1+2. Analyze gameplay → commentary script (one server request: /api/analyze)
       let segs = segmentsRef.current;
-      if (from === 'analyze' || from === 'write' || !segs.length) {
+      if (from === 'analyze' || from === 'write' || !segs.length || !rawRef.current.length) {
         engine.clear();
         setSynth(EMPTY_SYNTH);
         synthRef.current = EMPTY_SYNTH;
@@ -184,11 +219,13 @@ export default function App() {
         stage = 'analyze';
         setStage('analyze', 'active', 'Uploading clip · 0%');
         setStage('write', 'pending', 'Returned with the analysis');
-        segs = await analyzeVideo(video.file, signal, (p) =>
+        const result = await analyzeVideo(video.file, signal, (p) =>
           setStage('analyze', 'active', p.phase === 'uploading'
             ? `Uploading clip · ${Math.round(p.uploaded * 100)}%`
-            : 'Detecting key moments and intensity…'),
+            : 'Model is watching the clip…'),
         );
+        segs = result.segments;
+        rawRef.current = result.raw;
         setStage('analyze', 'done', `${segs.filter((s) => s.event).length} events detected`);
         stage = 'write';
         setSegments(segs);
@@ -203,7 +240,7 @@ export default function App() {
       const need = MODES.filter((m) => !synthRef.current[m]);
       const label = (m: Mode) => (m === 'steered' ? 'Steered' : 'Neutral');
       setStage('steer', 'active', `Voicing ${need.map(label).join(' + ')} tracks…`);
-      const results = await Promise.allSettled(need.map((m) => synthesizeSegments(segs, m, signal)));
+      const results = await Promise.allSettled(need.map((m) => synthesizeSegments(rawRef.current, m, signal)));
       if (signal.aborted) return;
       const next: SynthCache = { ...synthRef.current };
       const failures: string[] = [];
@@ -221,7 +258,7 @@ export default function App() {
         if (Object.keys(overruns).length) {
           setStage('steer', 'active', 'Shortening calls that ran over time…');
           const fitted = await fitScript(segs, overruns, signal);
-          const takes = await Promise.all(MODES.map(m => synthesizeSegments(fitted, m, signal)));
+          const takes = await Promise.all(MODES.map(m => synthesizeSegments(toWire(fitted), m, signal)));
           if (signal.aborted) return;
           const late = takes.flat().filter(s => s.duration > s.end - s.start + 0.0001);
           if (late.length) {
@@ -302,6 +339,21 @@ export default function App() {
 
   useEffect(() => () => { abortRef.current?.abort(); engine.clear(); }, [engine]);
 
+  // backend health, polled
+  useEffect(() => {
+    let alive = true;
+    const ctrl = new AbortController();
+    const poll = async () => { const h = await getHealth(ctrl.signal); if (alive) setHealth(h); };
+    poll();
+    const id = setInterval(poll, 15000);
+    return () => { alive = false; ctrl.abort(); clearInterval(id); };
+  }, []);
+
+  const limitError = !video ? null
+    : video.size > MAX_BYTES ? `This clip is ${(video.size / 1048576).toFixed(1)} MB — the backend accepts up to 32 MB.`
+    : duration > MAX_SECONDS + 0.05 ? `This clip is ${fmtTime(duration)} long — the backend accepts up to 60 seconds.`
+    : null;
+
   const busy = phase === 'running';
   const activeStage = STAGES.find((s) => stages[s.id].status === 'active');
   const prepareDetail = (() => {
@@ -321,7 +373,7 @@ export default function App() {
 
   return (
     <div className="app">
-      <TopNav statusLabel={navLabel} tone={navTone} />
+      <TopNav statusLabel={navLabel} tone={navTone} health={health} />
 
       <main className="layout">
         <div className="main-col">
@@ -330,7 +382,7 @@ export default function App() {
             videoRef={videoRef}
             onFile={loadFile}
             onRejected={(m) => setNotice(m)}
-            current={hasCommentary ? current : null}
+            current={segments.length ? current : null}
             speaking={speakingId !== null && speakingId === current?.id}
             mode={mode}
             hasCommentary={hasCommentary}
@@ -355,6 +407,12 @@ export default function App() {
               <AlertTriangle size={15} />
               <span className="alert-msg">{error}</span>
               <button className="ghost-btn" onClick={retry}><RotateCw size={13} /> Retry</button>
+            </div>
+          )}
+          {limitError && (
+            <div className="alert">
+              <AlertTriangle size={15} />
+              <span className="alert-msg">{limitError} Trim it and drop it in again.</span>
             </div>
           )}
           {notice && (
@@ -425,7 +483,7 @@ export default function App() {
               <Flame size={15} /> Replay Highlight
             </button>
 
-            <button className="gen-btn" onClick={phase === 'error' ? retry : generate} disabled={!video || busy}>
+            <button className="gen-btn" onClick={phase === 'error' ? retry : generate} disabled={!video || busy || !!limitError}>
               {busy ? <Loader2 size={16} className="spin" /> : phase === 'error' ? <RotateCw size={16} /> : <Sparkles size={16} />}
               {busy ? (activeStage?.label ?? 'Working') + '…' : phase === 'error' ? 'Retry' : phase === 'ready' ? 'Regenerate' : 'Generate Commentary'}
             </button>

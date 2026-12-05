@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Flag, Flame, ListOrdered, Mic, Volume2 } from 'lucide-react';
 import type { Mode, Segment } from '../lib/types';
 import { fmtTime } from '../lib/format';
-import { deliveryNote, emotionStyle } from '../lib/emotions';
+import { deliveryNote, emotionStyle, steeringDial } from '../lib/emotions';
 import { EmotionTag } from './EmotionTag';
 
 interface Props {
@@ -46,6 +46,22 @@ export function Sidebar({ segments, activeId, speakingId, highlightId, currentTi
             </div>
             <p className="now-text">“{active.text}”</p>
             <div className="meter"><span style={{ width: `${active.intensity * 100}%` }} /></div>
+            {(() => {
+              const d = steeringDial(active.emotion, active.intensity);
+              return mode === 'steered' && d ? (
+                <div className="steer-readout">
+                  <span className="steer-k">Deepgram steering</span>
+                  <span className="steer-dial mono">{d.dial}</span>
+                  <span className="steer-gain"><span style={{ width: `${(d.gain / 1) * 100}%` }} /></span>
+                  <span className="steer-v mono">{d.gain.toFixed(2)}</span>
+                </div>
+              ) : (
+                <div className="steer-readout is-off">
+                  <span className="steer-k">Deepgram steering</span>
+                  <span className="steer-dial mono">off · plain voice</span>
+                </div>
+              );
+            })()}
             <p className="dir-note"><b>Delivery:</b> {deliveryNote(active.emotion, mode === 'steered')}</p>
           </div>
         ) : (
