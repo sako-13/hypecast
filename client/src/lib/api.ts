@@ -18,8 +18,8 @@ async function parse<T>(res: Response, label: string): Promise<T> {
       /* non-JSON body */
     }
     const msg =
-      res.status === 404 || res.status === 502 || res.status === 504
-        ? `${label}: backend not reachable (HTTP ${res.status})`
+      res.status === 404 || res.status === 502 || res.status === 503 || res.status === 504
+        ? `${label}: ${detail || 'backend not reachable'} (HTTP ${res.status})`
         : `${label} failed (HTTP ${res.status})${detail ? `: ${detail}` : ''}`;
     throw new ApiError(msg, res.status);
   }
