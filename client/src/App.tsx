@@ -267,6 +267,7 @@ export default function App() {
           [next.steered, next.neutral] = takes;
           setSegments(fitted);
           segmentsRef.current = fitted;
+          rawRef.current = toWire(fitted); // retries must reuse the fitted script
         }
       }
       setSynth(next);

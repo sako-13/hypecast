@@ -1,5 +1,14 @@
 import type { Mode, Segment, SynthesizedSegment } from './types';
 
+/**
+ * Backend origin. Empty = same origin (Vite dev proxy locally, Vercel rewrites in production).
+ * Set VITE_API_BASE=https://your-backend.example.com to call a separately hosted backend.
+ */
+export const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, '') ?? '';
+const api = (path: string) => `${API_BASE}${path}`;
+/** audioUrl from the backend is relative to the backend origin. */
+export const resolveAudio = (url: string) => (url?.startsWith('/') ? api(url) : url);
+
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -91,7 +100,7 @@ export function analyzeVideo(
 ): Promise<AnalyzeResult> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/analyze');
+    xhr.open('POST', api('/api/analyze'));
     xhr.responseType = 'text';
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress?.({ phase: 'uploading', uploaded: e.loaded / e.total });
@@ -138,7 +147,7 @@ export async function synthesizeSegments(
 ): Promise<SynthesizedSegment[]> {
   let res: Response;
   try {
-    res = await fetch('/api/synthesize', {
+    res = await fetch(api('/api/synthesize'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ segments, mode }),
@@ -152,10 +161,11 @@ export async function synthesizeSegments(
   const normalized = normalizeAll(data.segments);
   return data.segments.map((s, i) => ({
     ...normalized[i],
-    audioUrl: s.audioUrl,
+    audioUrl: resolveAudio(s.audioUrl),
     duration: Number(s.duration) || 0,
   }));
 }
+
 
 /**
  * Display segments (intensity 0–1) → wire segments for /api/synthesize & /api/fit
@@ -168,7 +178,7 @@ export function toWire(segments: Segment[]) {
 
 /** POST /api/fit — shorten lines that overran their window. Returns display segments (0–1). */
 export async function fitScript(segments: Segment[], overruns: Record<string, number>, signal: AbortSignal) {
-  const res = await fetch('/api/fit', {
+  const res = await fetch(api('/api/fit'), {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ segments: toWire(segments), overruns }), signal,
   });
@@ -187,7 +197,7 @@ export interface BackendHealth {
 /** GET /api/health — null when the backend is unreachable. */
 export async function getHealth(signal?: AbortSignal): Promise<BackendHealth | null> {
   try {
-    const res = await fetch('/api/health', { signal });
+    const res = await fetch(api('/api/health'), { signal });
     if (!res.ok) return null;
     return (await res.json()) as BackendHealth;
   } catch {
