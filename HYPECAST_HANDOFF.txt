@@ -1,0 +1,45 @@
+HypeCast backend handoff
+
+Local API: http://localhost:3001
+React dev origin: http://localhost:5173
+Restart from the repository root: .venv/bin/python hypecast.py
+
+1. Upload the clip
+   POST /api/analyze with FormData containing the file under "video".
+   Let the browser set Content-Type so it includes the multipart boundary.
+   Accepted: MP4 and WebM, up to 32 MiB and 60 seconds.
+   The response is {"segments":[...]}. Each segment has id, start, end,
+   text, emotion, intensity, and event. Times are seconds from clip start.
+   An empty list means the model found no discernible gameplay.
+
+2. Generate the A/B comparison
+   Analyze once. Reuse that exact segments array for both requests.
+   POST /api/synthesize with Content-Type: application/json and body
+   JSON.stringify({ segments, mode: "neutral" }). Repeat with "steered".
+   Both takes use the same voice and words. Each response adds audioUrl
+   and duration (measured seconds) to each segment. Repeated identical
+   synthesis requests reuse the backend's cached WAVs.
+
+3. Synchronize playback
+   Resolve each audioUrl against http://localhost:3001. Play the selected
+   take's WAV at the segment's start time on the video clock. Use video
+   time for scheduling because neutral and steered durations can differ.
+   Stop active audio on pause, seek, or mode change.
+
+4. Handle errors
+   Check response.ok before reading segments. API errors include an
+   "error" message. GET /api/health reports gateway discovery, voice,
+   model and Gemini configuration. Discovery can succeed while individual
+   speech requests fail. Keep the timeline available so users can retry
+   synthesis without analyzing the clip again. Keep keys on the server.
+
+Live test status at handoff
+   Gemini analyzed both MP4 and WebM versions of a 10-second archery clip.
+   Deepgram produced playable 24 kHz mono WAVs with verified durations.
+   The experimental gateway also returned intermittent HTTP 502 engine
+   errors. The complete same-text live comparison and full archery audio
+   timeline remain unverified. Neutral and steered request construction
+   and cache reuse passed a separate local gateway test.
+
+Verified steered sample on this machine:
+http://localhost:3001/audio/b121caadebb42a0758ad6c09a9ee9dd8e8d35063be0a270b9fcba93cedaf1ac3.wav

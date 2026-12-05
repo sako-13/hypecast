@@ -4,3 +4,8 @@ openai>=1.50
 python-dotenv>=1.0
 starlette>=0.37
 uvicorn[standard]>=0.30
+google-genai>=1.30,<3
+python-multipart>=0.0.20
+av>=14
+pydantic>=2.9
+certifi

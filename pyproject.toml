@@ -4,6 +4,11 @@ version = "0.1.0"
 description = "Barebones starters for voice agents on Deepgram: one steerable voice agent, and two agents talking"
 requires-python = ">=3.12,<3.14"
 dependencies = [
+    "google-genai>=1.30,<3",
+    "python-multipart>=0.0.20",
+    "av>=14",
+    "pydantic>=2.9",
+    "certifi",
     "aiohttp>=3.10",
     "openai>=1.50",
     "python-dotenv>=1.0",

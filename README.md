@@ -1,3 +1,26 @@
+# HypeCast backend
+
+Run with Python 3.12 or 3.13. Create a virtual environment, install `requirements.txt`, and copy
+`.env.example` to `.env` on first setup. Fill in `GEMINI_API_KEY`, `STEER_URL` and `STEER_TOKEN`.
+Run `.venv/bin/python hypecast.py`. The API listens on http://127.0.0.1:3001.
+
+- `GET /api/health` reports steering discovery, configured Gemini model and voice.
+- `POST /api/analyze` accepts multipart field `video` (MP4 or WebM, up to 32 MiB and 60 seconds).
+  It returns `{"segments":[...]}` with id, start, end, text, emotion, intensity and event.
+- `POST /api/synthesize` accepts that response plus `"mode":"neutral"` or `"mode":"steered"`.
+  Reuse the **same** analyzed segments for both takes. Each output segment adds `audioUrl` and
+  `duration` (actual seconds). Resolve audio URLs against the backend origin. Schedule audio at
+  `start` on the video clock. Actual speech length can vary with delivery.
+- The React dev server at localhost:5173 can call the API directly. Provider failures return an
+  HTTP error with a JSON `error` message. Successful WAVs persist under `out/audio/` for reuse.
+
+Example requests (the second uses jq):
+
+```sh
+curl -f -F 'video=@clip.mp4;type=video/mp4' http://localhost:3001/api/analyze > /tmp/timeline.json
+jq '. + {mode:"steered"}' /tmp/timeline.json | curl -f -H 'Content-Type: application/json' --data-binary @- http://localhost:3001/api/synthesize
+```
+
 # agent-to-agent-basic
 
 Two small starters for voice agents on Deepgram, with voices you can **steer**: excited, sarcastic,
