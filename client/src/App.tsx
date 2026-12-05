@@ -7,7 +7,7 @@ import { VideoStage } from './components/VideoStage';
 import { IntensityTimeline } from './components/IntensityTimeline';
 import { Sidebar } from './components/Sidebar';
 import { PipelineOverlay } from './components/PipelineOverlay';
-import { analyzeVideo, getHealth, synthesizeSegments, type BackendHealth } from './lib/api';
+import { analyzeVideo, getHealth, loadDemoCache, synthesizeSegments, type BackendHealth } from './lib/api';
 import { useCommentaryEngine } from './lib/useCommentaryEngine';
 import { fmtTime } from './lib/format';
 import { IDLE_STAGES, STAGES, type Phase, type PipelineStages, type StageId, type StageStatus } from './lib/pipeline';
@@ -181,6 +181,34 @@ export default function App() {
     let stage: StageId = from;
 
     try {
+      // Presentation cache: a previously recorded REAL backend run for this exact clip.
+      if (from === 'analyze') {
+        const cached = await loadDemoCache(video.file);
+        if (signal.aborted) return;
+        if (cached) {
+          const when = new Date(cached.generatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          setSegments(cached.segments);
+          segmentsRef.current = cached.segments;
+          rawRef.current = cached.raw;
+          setSynth(cached.synth);
+          synthRef.current = cached.synth;
+          setStages({
+            analyze: { status: 'done', detail: `Cached backend run · ${when}` },
+            write: { status: 'done', detail: `${cached.segments.length} commentary lines` },
+            steer: { status: 'done', detail: 'Steered + Neutral tracks (cached)' },
+            prepare: { status: 'active' },
+          });
+          stage = 'prepare';
+          const loaded = await Promise.all(MODES.map((m) => engine.load(m, cached.synth[m])));
+          if (signal.aborted) return;
+          const failedClips = loaded.reduce((n, p) => n + p.failed, 0);
+          setStage('prepare', failedClips ? 'warn' : 'done', failedClips ? `${failedClips} clip(s) failed to load` : 'On air');
+          setPhase('ready');
+          if (videoRef.current?.paused) seek(0);
+          return;
+        }
+      }
+
       // 1+2. Analyze gameplay → commentary script (one server request: /api/analyze)
       let segs = segmentsRef.current;
       if (from === 'analyze' || from === 'write' || !segs.length || !rawRef.current.length) {

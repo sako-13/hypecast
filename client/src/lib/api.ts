@@ -177,3 +177,35 @@ export async function getHealth(signal?: AbortSignal): Promise<BackendHealth | n
     return null;
   }
 }
+
+export interface DemoCache {
+  generatedAt: string;
+  segments: Segment[];
+  raw: unknown[];
+  synth: Record<Mode, SynthesizedSegment[]>;
+}
+
+/**
+ * A cached REAL backend run for the presentation clip (written by scripts/cache-demo.mjs).
+ * Used only when the uploaded file is byte-for-byte the same size and name as the cached clip.
+ */
+export async function loadDemoCache(file: File): Promise<DemoCache | null> {
+  try {
+    const res = await fetch('/demo/manifest.json', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const m = await res.json();
+    if (m?.clip?.name !== file.name || m?.clip?.size !== file.size) return null;
+    const toSynth = (list: SynthesizedSegment[]) => {
+      const n = normalizeAll(list);
+      return list.map((s, i) => ({ ...n[i], audioUrl: s.audioUrl, duration: Number(s.duration) || 0 }));
+    };
+    return {
+      generatedAt: m.generatedAt,
+      segments: normalizeAll(m.segments as Segment[]).sort((a, b) => a.start - b.start),
+      raw: m.segments,
+      synth: { steered: toSynth(m.synth.steered), neutral: toSynth(m.synth.neutral) },
+    };
+  } catch {
+    return null;
+  }
+}
