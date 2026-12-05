@@ -191,8 +191,8 @@ export interface DemoCache {
  */
 export async function loadDemoCache(file: File): Promise<DemoCache | null> {
   try {
-    const res = await fetch('/demo/manifest.json', { cache: 'no-store' });
-    if (!res.ok) return null;
+    const res = await fetch(`/demo/cache/${encodeURIComponent(file.name)}.json`, { cache: 'no-store' });
+    if (!res.ok || !res.headers.get('content-type')?.includes('json')) return null;
     const m = await res.json();
     if (m?.clip?.name !== file.name || m?.clip?.size !== file.size) return null;
     const toSynth = (list: SynthesizedSegment[]) => {

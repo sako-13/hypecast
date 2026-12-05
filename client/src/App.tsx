@@ -362,7 +362,7 @@ export default function App() {
             videoRef={videoRef}
             onFile={loadFile}
             onRejected={(m) => setNotice(m)}
-            current={hasCommentary ? current : null}
+            current={segments.length ? current : null}
             speaking={speakingId !== null && speakingId === current?.id}
             mode={mode}
             hasCommentary={hasCommentary}
@@ -491,7 +491,7 @@ export default function App() {
           </div>
 
           <IntensityTimeline
-            segments={hasCommentary ? displaySegments : []}
+            segments={displaySegments}
             compare={compareSegments}
             duration={duration}
             currentTime={currentTime}

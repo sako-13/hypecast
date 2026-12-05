@@ -79,3 +79,15 @@ const DIRECTIONS: Record<EmotionFamily, string> = {
 export function deliveryNote(emotion: string, steered: boolean): string {
   return steered ? DIRECTIONS[emotionFamily(emotion)] : DIRECTIONS.neutral;
 }
+
+/** Mirrors hypecast.py: DIALS[emotion] with gain = 0.20 + 0.80 * intensity. Neutral sends no dials. */
+const BACKEND_DIALS: Record<string, string> = {
+  calm: 'serene', analytical: 'confident', anticipation: 'curious', urgent: 'excited',
+  celebration: 'elated', aftermath: 'joyful', disappointed: 'sad',
+};
+
+export function steeringDial(emotion: string, intensity01: number): { dial: string; gain: number } | null {
+  const dial = BACKEND_DIALS[emotion?.toLowerCase?.()];
+  if (!dial) return null;
+  return { dial, gain: Math.round((0.2 + 0.8 * intensity01) * 100) / 100 };
+}
