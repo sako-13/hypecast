@@ -10,6 +10,7 @@ const STATUS_LABEL: Record<Status, string> = {
   idle: 'Standby',
   analyzing: 'Analyzing',
   synthesizing: 'Synthesizing',
+  preloading: 'Buffering',
   ready: 'Ready',
   error: 'Error',
 };
@@ -27,7 +28,7 @@ export function TopNav({ source, status }: Props) {
       <div className="nav-right">
         {source === 'mock' && (
           <span className="pill pill-mock" title="Hand-written placeholder data, not AI output">
-            MOCK DATA · NOT AI OUTPUT
+            MOCK DATA + TEST TONES · NOT AI OUTPUT
           </span>
         )}
         {source === 'live' && (

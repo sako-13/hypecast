@@ -11,6 +11,7 @@ interface Props {
   onFile: (f: File) => void;
   onRejected: (msg: string) => void;
   current: Segment | null;
+  speaking: boolean;
   mode: Mode;
   source: DataSource;
   onTogglePlay: () => void;
@@ -20,7 +21,7 @@ function accept(file: File) {
   return ACCEPT.includes(file.type) || /\.(mp4|webm)$/i.test(file.name);
 }
 
-export function VideoStage({ video, videoRef, onFile, onRejected, current, mode, source, onTogglePlay }: Props) {
+export function VideoStage({ video, videoRef, onFile, onRejected, current, speaking, mode, source, onTogglePlay }: Props) {
   const [drag, setDrag] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -65,6 +66,9 @@ export function VideoStage({ video, videoRef, onFile, onRejected, current, mode,
           {current && (
             <div key={`${current.id}-${mode}`} className="lower-third" style={{ ['--emo' as string]: emotionColor(current.emotion) }}>
               <div className="lt-tag">
+                <span className={`lt-eq ${speaking ? 'on' : ''}`} aria-label={speaking ? 'Commentary audio playing' : 'Caption only'}>
+                  <i /><i /><i /><i />
+                </span>
                 <span className="lt-mode">{mode === 'steered' ? 'EMOTIONALLY STEERED' : 'NEUTRAL'}</span>
                 {current.event && <span className="lt-event">{current.event}</span>}
                 <span className="lt-emo">{current.emotion}</span>

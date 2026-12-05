@@ -20,7 +20,7 @@ export interface SynthesizedSegment extends Segment {
 /** Where the segments on screen came from. Mock is NEVER real AI output. */
 export type DataSource = 'none' | 'live' | 'mock';
 
-export type Status = 'idle' | 'analyzing' | 'synthesizing' | 'ready' | 'error';
+export type Status = 'idle' | 'analyzing' | 'synthesizing' | 'preloading' | 'ready' | 'error';
 
 export interface LoadedVideo {
   file: File;

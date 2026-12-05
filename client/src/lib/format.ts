@@ -1,4 +1,4 @@
-import type { Mode, Segment } from './types';
+import type { Mode } from './types';
 
 export function fmtTime(t: number): string {
   if (!Number.isFinite(t) || t < 0) t = 0;
@@ -51,10 +51,4 @@ const DIRECTIONS: Record<string, string> = {
 export function emotionDirection(emotion: string, mode: Mode): string {
   if (mode === 'neutral') return DIRECTIONS.neutral;
   return DIRECTIONS[emotion?.toLowerCase?.()] ?? `Deliver with a ${emotion} tone, matched to on-field intensity.`;
-}
-
-/** Neutral mode flattens emotion/intensity for display unless backend supplied its own neutral segments. */
-export function toDisplay(seg: Segment, mode: Mode): Segment {
-  if (mode === 'steered') return seg;
-  return { ...seg, emotion: 'neutral', intensity: 0.3 };
 }

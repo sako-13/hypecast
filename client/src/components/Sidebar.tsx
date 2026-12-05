@@ -6,6 +6,7 @@ import { emotionColor, emotionDirection, fmtTime } from '../lib/format';
 interface Props {
   segments: Segment[];
   activeId: Segment['id'] | null;
+  speakingId: Segment['id'] | null;
   mode: Mode;
   source: DataSource;
   status: Status;
@@ -13,7 +14,7 @@ interface Props {
   onSeek: (t: number) => void;
 }
 
-export function Sidebar({ segments, activeId, mode, source, status, audioIds, onSeek }: Props) {
+export function Sidebar({ segments, activeId, speakingId, mode, source, status, audioIds, onSeek }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
   const active = segments.find((s) => s.id === activeId) ?? null;
   const events = segments.filter((s) => s.event);
@@ -31,8 +32,8 @@ export function Sidebar({ segments, activeId, mode, source, status, audioIds, on
         <div className="mock-banner">
           <FlaskConical size={14} />
           <div>
-            <strong>Mock commentary</strong>
-            <span>Hand-written placeholder data for UI preview. Not produced by AI analysis.</span>
+            <strong>Mock commentary + test tones</strong>
+            <span>Hand-written placeholder text with synthetic beep audio for testing sync. Not produced by AI analysis.</span>
           </div>
         </div>
       )}
@@ -91,7 +92,7 @@ export function Sidebar({ segments, activeId, mode, source, status, audioIds, on
           {segments.map((s) => (
             <button
               key={s.id}
-              className={`seg ${s.id === activeId ? 'is-active' : ''}`}
+              className={`seg ${s.id === activeId ? 'is-active' : ''} ${s.id === speakingId ? 'is-speaking' : ''}`}
               style={{ ['--emo' as string]: emotionColor(s.emotion) }}
               onClick={() => onSeek(s.start)}
             >
@@ -99,7 +100,11 @@ export function Sidebar({ segments, activeId, mode, source, status, audioIds, on
                 <span className="seg-time mono">{fmtTime(s.start)}–{fmtTime(s.end)}</span>
                 <span className="seg-emo">{s.emotion}</span>
                 {s.event && <span className="seg-event">{s.event}</span>}
-                {audioIds.has(s.id) && <Volume2 size={12} className="seg-audio" />}
+                {s.id === speakingId ? (
+                  <span className="seg-eq" aria-label="Playing"><i /><i /><i /></span>
+                ) : audioIds.has(s.id) ? (
+                  <Volume2 size={12} className="seg-audio" />
+                ) : null}
               </div>
               <p className="seg-text">{s.text}</p>
               <div className="seg-bar"><span style={{ width: `${s.intensity * 100}%` }} /></div>
