@@ -40,6 +40,23 @@ export function normalizeIntensity(v: unknown): number {
   return Math.max(0, n);
 }
 
+/**
+ * hypecast.py sends integer intensity 0–100. Pick the scale once per response (not per value),
+ * so a quiet moment with intensity 1 isn't misread as 100% on a 0–1 scale.
+ */
+function intensityScale(list: { intensity: unknown }[]): number {
+  const vals = list.map((s) => Number(s.intensity)).filter(Number.isFinite);
+  if (!vals.length) return 1;
+  const max = Math.max(...vals);
+  if (vals.every(Number.isInteger) || max > 10) return 100;
+  return max > 1 ? 10 : 1;
+}
+
+function normalizeAll<T extends Segment>(list: T[]): T[] {
+  const scale = intensityScale(list);
+  return list.map((s, i) => ({ ...normalizeSegment(s, i), intensity: Math.max(0, Math.min(1, Number(s.intensity) / scale)) || 0 }));
+}
+
 function normalizeSegment<T extends Segment>(s: T, i: number): T {
   return {
     ...s,
@@ -62,11 +79,18 @@ export interface AnalyzeProgress {
  * POST /api/analyze — multipart form field "video".
  * Uses XHR (not fetch) so we can report real upload progress.
  */
+export interface AnalyzeResult {
+  /** Normalized for display (intensity 0–1). */
+  segments: Segment[];
+  /** Exactly what the server returned — send THIS back to /api/synthesize (server validates strictly). */
+  raw: unknown[];
+}
+
 export function analyzeVideo(
   file: File,
   signal?: AbortSignal,
   onProgress?: (p: AnalyzeProgress) => void,
-): Promise<Segment[]> {
+): Promise<AnalyzeResult> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/analyze');
@@ -89,8 +113,11 @@ export function analyzeVideo(
         ));
       }
       if (!Array.isArray(body?.segments)) return reject(new ApiError('Analyze returned no segments', 500));
-      if (!body!.segments.length) return reject(new ApiError('Analysis found no commentary moments in this clip', 422));
-      resolve(body!.segments.map(normalizeSegment).sort((a, b) => a.start - b.start));
+      if (!body!.segments.length) return reject(new ApiError('The model found no discernible gameplay in this clip. Try a different clip.', 422));
+      resolve({
+        segments: normalizeAll(body!.segments).sort((a, b) => a.start - b.start),
+        raw: body!.segments,
+      });
     };
     xhr.onerror = () => reject(new ApiError('Analyze: backend not reachable (network error)', 0));
     xhr.ontimeout = () => reject(new ApiError('Analyze timed out', 0));
@@ -107,7 +134,7 @@ export function analyzeVideo(
 
 /** POST /api/synthesize — JSON { segments, mode }. */
 export async function synthesizeSegments(
-  segments: Segment[],
+  segments: unknown[], // raw segments from /api/analyze, unmodified
   mode: Mode,
   signal?: AbortSignal,
 ): Promise<SynthesizedSegment[]> {
@@ -124,9 +151,29 @@ export async function synthesizeSegments(
   }
   const data = await parse<{ segments: SynthesizedSegment[] }>(res, 'Synthesize');
   if (!Array.isArray(data?.segments)) throw new ApiError('Synthesize returned no segments', 500);
+  const normalized = normalizeAll(data.segments);
   return data.segments.map((s, i) => ({
-    ...normalizeSegment(s, i),
+    ...normalized[i],
     audioUrl: s.audioUrl,
     duration: Number(s.duration) || 0,
   }));
+}
+
+export interface BackendHealth {
+  status: 'ok' | 'degraded';
+  steering: boolean;
+  geminiConfigured: boolean;
+  voice?: string;
+  model?: string;
+}
+
+/** GET /api/health — null when the backend is unreachable. */
+export async function getHealth(signal?: AbortSignal): Promise<BackendHealth | null> {
+  try {
+    const res = await fetch('/api/health', { signal });
+    if (!res.ok) return null;
+    return (await res.json()) as BackendHealth;
+  } catch {
+    return null;
+  }
 }
