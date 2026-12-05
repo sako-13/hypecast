@@ -35,9 +35,7 @@ function wrapNetwork(label: string, err: unknown): never {
 export function normalizeIntensity(v: unknown): number {
   const n = typeof v === 'number' ? v : Number(v);
   if (!Number.isFinite(n)) return 0;
-  if (n > 10) return Math.min(1, n / 100);
-  if (n > 1) return Math.min(1, n / 10);
-  return Math.max(0, n);
+  return Math.max(0, Math.min(1, n / 100));
 }
 
 function normalizeSegment<T extends Segment>(s: T, i: number): T {
@@ -116,7 +114,7 @@ export async function synthesizeSegments(
     res = await fetch('/api/synthesize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ segments, mode }),
+      body: JSON.stringify({ segments: toWire(segments), mode }),
       signal,
     });
   } catch (e) {
@@ -129,4 +127,17 @@ export async function synthesizeSegments(
     audioUrl: s.audioUrl,
     duration: Number(s.duration) || 0,
   }));
+}
+
+function toWire(segments: Segment[]) {
+  return segments.map(s => ({ ...s, intensity: Math.round(s.intensity * 100) }));
+}
+
+export async function fitScript(segments: Segment[], overruns: Record<string, number>, signal: AbortSignal) {
+  const res = await fetch('/api/fit', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ segments: toWire(segments), overruns }), signal,
+  });
+  const data = await parse<{ segments: Segment[] }>(res, 'Timing repair');
+  return data.segments.map(normalizeSegment);
 }

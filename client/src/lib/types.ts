@@ -7,7 +7,7 @@ export interface Segment {
   end: number; // seconds
   text: string;
   emotion: string;
-  intensity: number; // expected 0–1 (normalized client-side if 0–10 / 0–100)
+  intensity: number; // 0–1 in the view model; integer percent on the wire
   event: string | null;
 }
 

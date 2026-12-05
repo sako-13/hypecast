@@ -10,10 +10,12 @@ import re
 import tempfile
 import time
 import wave
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
+import httpx
 import certifi
 
 # aiohttp creates its default TLS context at import time.
@@ -50,7 +52,7 @@ class Segment(BaseModel):
     start: float = Field(ge=0, lt=60)
     end: float = Field(gt=0, le=60)
     text: str = Field(min_length=1, max_length=600)
-    emotion: Literal["calm", "anticipation", "urgent", "celebration", "disappointed", "aftermath", "analytical"]
+    emotion: Literal["calm", "anticipation", "urgent", "celebration", "disappointed", "aftermath", "analytical", "surprised"]
     intensity: int = Field(ge=0, le=100)
     event: str = Field(min_length=1, max_length=80)
 
@@ -80,8 +82,11 @@ Return chronological, nonoverlapping windows in seconds from the first frame. Us
 Speak only about visible action. Follow possession, buildup, attacks, chances, outcomes and recovery.
 Start each reaction only AFTER the evidence appears. Never guess a name, team, score or unseen outcome.
 Let quiet moments breathe. Aim for 4–7 segments in 20 seconds, fewer for shorter clips.
-Each text is ONE short spoken sentence, at most 2.5 words per available second. A 3-second window should have 3 to 7 words. No tags or directions.
-Event is a concise description. Use calm/analytical around 20, anticipation 45, urgent 70,
+Each text is ONE short spoken sentence, at most two words per available second. A 3-second window should have 3 to 6 words. No tags or directions.
+Plan one arc across adjacent windows: establish the play, lean into a developing chance,
+accelerate on the decisive action, then release into celebration or disappointment and settle.
+For an unexpected reversal use surprised. Let uneventful clips stay restrained.
+Use concrete verbs; omit filler, repeated setup and predictions. Event is a concise description. Use calm/analytical around 20, anticipation 45, urgent 70,
 celebration up to 100 only for a clear highlight, disappointed for misses, aftermath around 50.
 Return empty segments for clips with no discernible gameplay."""
 
@@ -142,6 +147,10 @@ async def analyze(request):
     if not state.gemini:
         raise HTTPException(503, "GEMINI_API_KEY is missing")
     data, mime = await read_video(request)
+    key = (mime, hashlib.sha256(data).digest())
+    if key in state.analyses:
+        state.analyses.move_to_end(key)
+        return JSONResponse(state.analyses[key])
     duration = await asyncio.to_thread(inspect_video, data, mime)
     prompt = PROMPT + f" The clip ends at {math.floor(duration*100)/100} seconds."
     for _ in range(2):
@@ -154,46 +163,89 @@ async def analyze(request):
             timeline = Timeline.model_validate_json(response.text or "")
             if any(s.end > duration + 0.001 for s in timeline.segments):
                 raise ValueError("window exceeds clip length")
-            return JSONResponse(timeline.model_dump())
-        except ValueError:
-            prompt += " Correct your output: respect the exact clip length, allowed fields and window order. Shorten each line to fit the window word budget."
+            for s in timeline.segments:
+                if len(s.text.split()) > max(1, math.floor(2 * (s.end - s.start) + 1e-6)):
+                    raise ValueError(f"{s.id} has too many words for its window")
+            result = timeline.model_dump()
+            state.analyses[key] = result
+            if len(state.analyses) > 16:
+                state.analyses.popitem(last=False)
+            return JSONResponse(result)
+        except ValueError as exc:
+            prompt += f" Previous issue: {str(exc)[:240]}. Correct your output: respect the exact clip length, allowed fields and window order. Shorten each line to fit the window word budget."
     raise HTTPException(502, "Gemini returned an invalid commentary timeline")
 
-DIALS = {"calm":"serene", "analytical":"confident", "anticipation":"curious",
-         "urgent":"excited", "celebration":"elated", "aftermath":"joyful", "disappointed":"sad"}
+# Two emotion dials and a target pace for each play-by-play beat.
+PROFILES = {
+    "calm": ("serene", "confident", 0.96),
+    "analytical": ("confident", "enunciate", 0.98),
+    "anticipation": ("curious", "excited", 1.10),
+    "urgent": ("excited", "enunciate", 1.23),
+    "surprised": ("amazed", "excited", 1.14),
+    "celebration": ("elated", "enthusiastic", 1.18),
+    "disappointed": ("frustrated", "sympathetic", 0.93),
+    "aftermath": ("serene", "enunciate", 0.97),
+}
 
-async def synthesize_segment(state, segment, mode):
-    dial = DIALS[segment.emotion]
-    gain = round(0.20 + 0.80 * segment.intensity / 100, 2)
-    dials = {dial:gain} if mode == "steered" else {}
-    if dial not in state.tts.dials and dials:
-        raise HTTPException(503, f"Steering gateway does not offer {dial}")
-    key = hashlib.sha256(json.dumps([1, state.tts.steer_url, VOICE, segment.text, dials],
+
+def performance_plan(segments, mode, tts):
+    plan = []
+    previous = None
+    last_pace = 1.0
+    last_energy = 0.0
+    for segment in segments:
+        energy = segment.intensity / 100
+        connected = previous is not None and segment.start - previous.end < 3
+        if connected:
+            # Keep momentum between nearby calls, but let a decisive event land.
+            energy = 0.75 * energy + 0.25 * last_energy
+        first, second, target_pace = PROFILES[segment.emotion]
+        if connected and segment.emotion == "aftermath":
+            if previous.emotion == "disappointed":
+                second = "sympathetic"
+            elif previous.emotion == "celebration":
+                second = "joyful"
+        pace = 1 + (target_pace - 1) * (0.5 + 0.5 * energy)
+        if connected:
+            pace = 0.8 * pace + 0.2 * last_pace
+        pace = round(pace, 2)
+        dials = {}
+        if mode == "steered":
+            for name, gain in ((first, 0.47 + 0.53 * energy), (second, 0.27 + 0.48 * energy)):
+                if tts.dials.get(name) == "emotion":
+                    lo, hi = tts.dial_ranges.get(name, (0, 1))
+                    dials[name] = round(min(hi, max(lo, gain)), 2)
+            if not dials:
+                raise HTTPException(503, f"No supported emotion dial for {segment.emotion}")
+        plan.append((dials, pace if mode == "steered" else 1.0))
+        previous, last_energy, last_pace = segment, energy, pace
+    return plan
+
+
+async def synthesize_segment(state, segment, mode, dials, pace):
+    key = hashlib.sha256(json.dumps([2, state.tts.steer_url, VOICE, segment.text, dials, pace],
                                     sort_keys=True).encode()).hexdigest()
     path = AUDIO / f"{key}.wav"
     # Each cached clip starts from a fresh voice context in either mode.
     async with state.locks[int(key[:2],16) % len(state.locks)]:
         if not path.exists():
             async with state.slots:
-                tts = Tts("", state.tts.steer_url, state.tts.steer_token)
-                tts.steering = state.tts.steering
-                try:
-                    async with asyncio.timeout(70):
-                        for attempt in range(2):
-                            try:
-                                pcm = b"".join([chunk async for chunk in tts.speak(VOICE, segment.text, dials)])
-                                break
-                            except RuntimeError as exc:
-                                status = re.match(r"steering (\d{3}):", str(exc))
-                                upstream = int(status[1]) if status else 0
-                                log.warning("Deepgram synthesis status=%s attempt=%d", upstream, attempt + 1)
-                                if upstream == 502 and attempt == 0:
-                                    await asyncio.sleep(0.75)
-                                    continue
-                                raise HTTPException(503 if upstream in (429,503) else 502,
-                                                    f"Deepgram synthesis failed (provider status {upstream})") from exc
-                finally:
-                    await tts.close()
+                async with asyncio.timeout(70):
+                    for attempt in range(2):
+                        try:
+                            stream = state.tts.speak(VOICE, segment.text, dials,
+                                                     pace=pace, fresh_context=True)
+                            pcm = b"".join([chunk async for chunk in stream])
+                            break
+                        except RuntimeError as exc:
+                            status = re.match(r"steering (\d{3}):", str(exc))
+                            upstream = int(status[1]) if status else 0
+                            log.warning("Deepgram synthesis status=%s attempt=%d", upstream, attempt + 1)
+                            if upstream == 502 and attempt == 0:
+                                await asyncio.sleep(0.75)
+                                continue
+                            raise HTTPException(503 if upstream in (429,503) else 502,
+                                                f"Deepgram synthesis failed (provider status {upstream})") from exc
                 if not pcm:
                     raise HTTPException(502, "Deepgram returned empty audio")
                 with tempfile.NamedTemporaryFile(dir=AUDIO.parent, delete=False) as tmp:
@@ -207,23 +259,78 @@ async def synthesize_segment(state, segment, mode):
                         Path(tmp.name).unlink(missing_ok=True)
     with wave.open(str(path)) as wav:
         seconds = wav.getnframes() / wav.getframerate()
+    if seconds > segment.end - segment.start:
+        log.warning("Timing overrun id=%s mode=%s audio=%.3fs window=%.3fs", segment.id,
+                    mode, seconds, segment.end - segment.start)
     return {**segment.model_dump(), "audioUrl":f"/audio/{path.name}", "duration":round(seconds, 4)}
 
-async def synthesize(request):
+async def read_json(request, schema):
     raw = bytearray()
     async for chunk in request.stream():
         if len(raw) + len(chunk) > 65536:
             raise HTTPException(413, "JSON exceeds 64 KiB")
         raw.extend(chunk)
     try:
-        payload = Synthesis.model_validate_json(bytes(raw))
+        return schema.model_validate_json(bytes(raw))
     except ValidationError as exc:
         err = exc.errors(include_input=False)[0]
         raise HTTPException(422, f"{'.'.join(map(str, err['loc']))}: {err['msg']}")
+
+class TimingReview(Timeline):
+    # Longest measured take for each segment that missed its deadline.
+    overruns: dict[str, float] = Field(max_length=24)
+
+
+class ShortLines(BaseModel):
+    lines: list[str] = Field(max_length=24)
+
+
+async def fit(request):
+    review = await read_json(request, TimingReview)
+    budgets = {}
+    for seg in review.segments:
+        elapsed = review.overruns.get(seg.id)
+        if elapsed is None:
+            continue
+        window = seg.end - seg.start
+        if not math.isfinite(elapsed) or elapsed <= window:
+            raise HTTPException(422, f"Expected an overrun for {seg.id}")
+        words = len(seg.text.split())
+        budgets[seg.id] = max(1, min(words - 1, int(words * window / elapsed * 0.85)))
+    if budgets.keys() != review.overruns.keys():
+        raise HTTPException(422, "Unknown overrun segment")
+    affected = [seg for seg in review.segments if seg.id in budgets]
+    if affected:
+        gemini = request.app.state.gemini
+        if not gemini:
+            raise HTTPException(503, "GEMINI_API_KEY is missing")
+        prompt = ("Shorten these sports calls in order. Preserve the visible action and outcome. "
+                  "One natural spoken phrase per item, no markup, within max_words. "
+                  + json.dumps([{"call": seg.text, "max_words": budgets[seg.id]} for seg in affected]))
+        async with asyncio.timeout(75):
+            response = await gemini.models.generate_content(model=MODEL, contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json",
+                                                   response_json_schema=ShortLines.model_json_schema()))
+        try:
+            lines = ShortLines.model_validate_json(response.text or "").lines
+            for seg, line in zip(affected, lines, strict=True):
+                replacement = Segment.model_validate({**seg.model_dump(), "text": line})
+                if len(replacement.text.split()) > budgets[seg.id]:
+                    raise ValueError("too long")
+                seg.text = replacement.text
+        except ValueError as exc:
+            raise HTTPException(502, "Gemini returned an invalid shortened script") from exc
+    return JSONResponse({"segments": [s.model_dump() for s in review.segments]})
+
+
+async def synthesize(request):
+    payload = await read_json(request, Synthesis)
     state = request.app.state
     if not state.tts.steering or VOICE not in state.tts.voices:
         raise HTTPException(503, "Steering gateway or configured voice unavailable")
-    result = await asyncio.gather(*(synthesize_segment(state,s,payload.mode) for s in payload.segments))
+    plan = performance_plan(payload.segments, payload.mode, state.tts)
+    result = await asyncio.gather(*(synthesize_segment(state, segment, payload.mode, *direction)
+                                    for segment, direction in zip(payload.segments, plan)))
     return JSONResponse({"segments":result})
 
 @asynccontextmanager
@@ -233,6 +340,7 @@ async def lifespan(app):
     await state.tts.connect()
     state.gemini = (genai.Client(api_key=os.environ["GEMINI_API_KEY"],
                     http_options=types.HttpOptions(timeout=70000)).aio if os.getenv("GEMINI_API_KEY") else None)
+    state.analyses = OrderedDict()
     state.slots = asyncio.Semaphore(2)
     state.locks = [asyncio.Lock() for _ in range(64)]
     log.info("HypeCast model=%s voice=%s steering=%s", MODEL, VOICE, state.tts.steering)
@@ -262,10 +370,11 @@ async def api_error(request, exc):
 
 app = Starlette(lifespan=lifespan, routes=[
     Route("/api/health", health), Route("/api/analyze", analyze, methods=["POST"]),
+    Route("/api/fit", fit, methods=["POST"]),
     Route("/api/synthesize", synthesize, methods=["POST"]),
     Mount("/audio", StaticFiles(directory=AUDIO))],
     exception_handlers={kind:api_error for kind in (HTTPException, TimeoutError, errors.APIError, RuntimeError,
-                                                    aiohttp.ClientError)})
+                                                    aiohttp.ClientError, httpx.RequestError)})
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173","http://127.0.0.1:5173"],
                    allow_methods=["GET","POST","HEAD"], allow_headers=["Content-Type","Range"])
 

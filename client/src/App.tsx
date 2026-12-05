@@ -7,7 +7,7 @@ import { VideoStage } from './components/VideoStage';
 import { IntensityTimeline } from './components/IntensityTimeline';
 import { Sidebar } from './components/Sidebar';
 import { PipelineOverlay } from './components/PipelineOverlay';
-import { analyzeVideo, synthesizeSegments } from './lib/api';
+import { analyzeVideo, fitScript, synthesizeSegments } from './lib/api';
 import { useCommentaryEngine } from './lib/useCommentaryEngine';
 import { fmtTime } from './lib/format';
 import { IDLE_STAGES, STAGES, type Phase, type PipelineStages, type StageId, type StageStatus } from './lib/pipeline';
@@ -52,7 +52,6 @@ export default function App() {
 
   // ---- derived ----
   const displaySegments = useMemo<Segment[]>(() => synth[mode]?.length ? synth[mode]! : segments, [segments, synth, mode]);
-  const compareSegments = useMemo<Segment[]>(() => synth[OTHER[mode]] ?? [], [synth, mode]);
   const current = useMemo(
     () => displaySegments.find((s) => currentTime >= s.start && currentTime < s.end) ?? null,
     [displaySegments, currentTime],
@@ -212,6 +211,27 @@ export default function App() {
         if (r.status === 'fulfilled') next[need[i]] = r.value;
         else failures.push(`${label(need[i])}: ${(r.reason as Error).message}`);
       });
+      if (need.length && next.steered && next.neutral) {
+        const overruns: Record<string, number> = Object.create(null);
+        for (const line of [...next.steered, ...next.neutral]) {
+          if (line.duration > line.end - line.start + 0.0001) {
+            overruns[line.id] = Math.max(overruns[line.id] ?? 0, line.duration);
+          }
+        }
+        if (Object.keys(overruns).length) {
+          setStage('steer', 'active', 'Shortening calls that ran over time…');
+          const fitted = await fitScript(segs, overruns, signal);
+          const takes = await Promise.all(MODES.map(m => synthesizeSegments(fitted, m, signal)));
+          if (signal.aborted) return;
+          const late = takes.flat().filter(s => s.duration > s.end - s.start + 0.0001);
+          if (late.length) {
+            setNotice('Playback stops at the window end for ' + [...new Set(late.map(s => s.id))].join(', '));
+          }
+          [next.steered, next.neutral] = takes;
+          setSegments(fitted);
+          segmentsRef.current = fitted;
+        }
+      }
       setSynth(next);
       synthRef.current = next;
       if (!next.steered) throw new StageError('steer', failures.join(' · ') || 'Steered synthesis failed');
@@ -226,7 +246,7 @@ export default function App() {
       stage = 'prepare';
       setStage('prepare', 'active');
       const loaded = await Promise.all(
-        MODES.filter((m) => next[m] && (from === 'prepare' || need.includes(m))).map(async (m) => [m, await engine.load(m, next[m]!)] as const),
+        MODES.filter((m) => next[m]).map(async (m) => [m, await engine.load(m, next[m]!)] as const),
       );
       if (signal.aborted) return;
       const steeredLoad = loaded.find(([m]) => m === 'steered')?.[1];
@@ -420,7 +440,7 @@ export default function App() {
               <span className="ab-thumb" data-mode={mode} />
               {(['neutral', 'steered'] as Mode[]).map((m) => {
                 const p = engineState.preload[m];
-                const ready = p.total > 0 && p.ready + p.failed === p.total;
+                const ready = p.total > 0 && p.ready === p.total;
                 return (
                   <button key={m} role="tab" aria-selected={mode === m} className={mode === m ? 'on' : ''} onClick={() => switchMode(m)}>
                     <span className="ab-key">{m === 'neutral' ? 'A' : 'B'}</span>
@@ -434,7 +454,6 @@ export default function App() {
 
           <IntensityTimeline
             segments={hasCommentary ? displaySegments : []}
-            compare={compareSegments}
             duration={duration}
             currentTime={currentTime}
             mode={mode}

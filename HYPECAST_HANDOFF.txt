@@ -1,45 +1,75 @@
-HypeCast backend handoff
+HypeCast backend integration and demo
 
-Local API: http://localhost:3001
-React dev origin: http://localhost:5173
-Restart from the repository root: .venv/bin/python hypecast.py
+Start the backend from the repository root with .venv/bin/python hypecast.py.
+Configure GEMINI_API_KEY, STEER_URL and STEER_TOKEN in .env. Start the client
+with npm ci and npm run dev from client/. Vite proxies /api and /audio.
+For a separate frontend, resolve audioUrl against the backend origin.
 
-1. Upload the clip
-   POST /api/analyze with FormData containing the file under "video".
-   Let the browser set Content-Type so it includes the multipart boundary.
-   Accepted: MP4 and WebM, up to 32 MiB and 60 seconds.
-   The response is {"segments":[...]}. Each segment has id, start, end,
-   text, emotion, intensity, and event. Times are seconds from clip start.
-   An empty list means the model found no discernible gameplay.
+Rehearse the voice demonstration
+  Run .venv/bin/python demo_styles.py from the repository root. This uses the
+  production synthesis route and saves three WAVs and a manifest under
+  out/style-demo/. Play the numbered files in order. All use the configured
+  voice saying “He gets past the defender and puts it in.” The manifest records
+  the sentence, voice, measured durations and file hashes.
+  For the video comparison, play a highlight in Neutral, switch to Steered,
+  then press Replay Highlight to hear the same line from its beginning.
 
-2. Generate the A/B comparison
-   Analyze once. Reuse that exact segments array for both requests.
-   POST /api/synthesize with Content-Type: application/json and body
-   JSON.stringify({ segments, mode: "neutral" }). Repeat with "steered".
-   Both takes use the same voice and words. Each response adds audioUrl
-   and duration (measured seconds) to each segment. Repeated identical
-   synthesis requests reuse the backend's cached WAVs.
+HTTP examples (bash or zsh, with jq)
+  api=http://127.0.0.1:3001
+  curl -fsS "$api/api/health"
+  curl -fsS -F 'video=@clip.mp4;type=video/mp4' "$api/api/analyze" > timeline.json
+  for mode in neutral steered; do
+    jq --arg mode "$mode" '. + {$mode}' timeline.json |
+      curl -fsS -H 'Content-Type: application/json' --data-binary @- "$api/api/synthesize" > "$mode.json"
+  done
+  curl -fsS "$api$(jq -r '.segments[0].audioUrl' steered.json)" -o first-steered.wav
+  jq '.segments[] | select(.duration > .end - .start) | {id,duration,window:(.end-.start)}' steered.json
 
-3. Synchronize playback
-   Resolve each audioUrl against http://localhost:3001. Play the selected
-   take's WAV at the segment's start time on the video clock. Use video
-   time for scheduling because neutral and steered durations can differ.
-   Stop active audio on pause, seek, or mode change.
+Contracts
+  GET /api/health returns {status,steering,geminiConfigured,voice,model}.
+  status is "ok" or "degraded". Discovery checks gateway and voice availability.
+  The first successful speech request verifies that the engine can serve audio.
 
-4. Handle errors
-   Check response.ok before reading segments. API errors include an
-   "error" message. GET /api/health reports gateway discovery, voice,
-   model and Gemini configuration. Discovery can succeed while individual
-   speech requests fail. Keep the timeline available so users can retry
-   synthesis without analyzing the clip again. Keep keys on the server.
+  POST /api/analyze accepts one multipart file named video, MP4 or WebM,
+  up to 32 MiB and 60 seconds. Preserve the multipart boundary set by FormData.
+  The response is {"segments":[...]}. An empty array means no visible gameplay.
+  Each segment has exactly id (string), start and end (seconds), text (spoken
+  words), emotion (direction), intensity (integer 0–100) and event (string).
+  Windows are chronological and nonoverlapping. The last 16 successful clip
+  analyses are cached in memory for the life of the backend process.
 
-Live test status at handoff
-   Gemini analyzed both MP4 and WebM versions of a 10-second archery clip.
-   Deepgram produced playable 24 kHz mono WAVs with verified durations.
-   The experimental gateway also returned intermittent HTTP 502 engine
-   errors. The complete same-text live comparison and full archery audio
-   timeline remain unverified. Neutral and steered request construction
-   and cache reuse passed a separate local gateway test.
+  POST /api/synthesize takes {"segments":[...],"mode":"neutral"|"steered"}.
+  Copy the complete analyzed array to both requests. Each response contains
+  {"segments":[...]} with the seven input fields plus audioUrl (relative URL)
+  and duration (measured seconds). GET audioUrl returns a 24 kHz mono PCM16 WAV.
+  Both modes use the same voice, words and fresh context. Neutral uses empty
+  dials and default pace. Steered uses up to two discovered emotion dials and
+  model-side pace. Intensity shapes dial gains; nearby calls carry energy and
+  tempo forward. Surprise uses amazed, and a miss uses frustrated/sympathetic.
+  The backend stores provider samples directly, limits speech requests to two
+  at once per process, and reuses WAVs with identical synthesis parameters.
 
-Verified steered sample on this machine:
-http://localhost:3001/audio/b121caadebb42a0758ad6c09a9ee9dd8e8d35063be0a270b9fcba93cedaf1ac3.wav
+  If either take exceeds end minus start, POST /api/fit once with the ORIGINAL
+  seven-field segments and an overruns object mapping affected IDs to the
+  LONGEST measured duration across both takes, in seconds. Example for ID s2:
+    jq '. + {overruns:{s2:3.65}}' timeline.json |
+      curl -fsS -H 'Content-Type: application/json' --data-binary @- "$api/api/fit" > fitted.json
+  The result uses the analyze response shape. Send that exact revised timeline
+  to both synthesis requests. Cached, unchanged performances are reused.
+  The frontend performs this repair automatically when both takes are available.
+  Playback follows the video clock, stops at each window end, and reports
+  IDs of calls still exceeding their windows after the repair.
+
+  API errors have the shape {"error":"message"}. Check HTTP status before
+  reading segments. Handle 400/413/415/422 input failures, 502 upstream errors,
+  503 availability or capacity failures, and 504 timeouts. Keep the timeline
+  during synthesis retries. Keys stay on the backend.
+
+Verification
+  Run .venv/bin/python -m unittest discover -s tests -v. The isolated test
+  exercises upload, script fitting, both synthesis modes and cached repeats.
+  The live server reported healthy and Gemini returned four windows for the
+  10-second archery MP4. Three same-sentence steered WAVs returned HTTP 200
+  with measured durations of 1.74, 1.77 and 1.04 seconds. Live neutral and
+  full archery synthesis returned upstream 502s on retry. Both frontend
+  origins passed CORS preflight. A full browser playback rehearsal remains open.

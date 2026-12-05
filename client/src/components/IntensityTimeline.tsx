@@ -5,7 +5,6 @@ import { emotionColor, fmtTime } from '../lib/format';
 
 interface Props {
   segments: Segment[]; // active mode — plotted exactly as returned by the backend
-  compare: Segment[]; // other mode, drawn as a faint ghost for A/B
   duration: number;
   currentTime: number;
   mode: Mode;
@@ -43,14 +42,12 @@ function linePath(pts: { x: number; y: number }[]) {
   return `${d} L ${W} ${pts[pts.length - 1].y}`;
 }
 
-export function IntensityTimeline({ segments, compare, duration, currentTime, mode, highlightId, onSeek, disabled }: Props) {
+export function IntensityTimeline({ segments, duration, currentTime, mode, highlightId, onSeek, disabled }: Props) {
   const ref = useRef<HTMLDivElement>(null);
-  const dur = duration || Math.max(1, ...segments.map((s) => s.end), ...compare.map((s) => s.end));
+  const dur = duration || Math.max(1, ...segments.map((s) => s.end));
 
   const main = useMemo(() => points(segments, dur), [segments, dur]);
-  const ghost = useMemo(() => points(compare, dur), [compare, dur]);
   const line = useMemo(() => linePath(main), [main]);
-  const ghostLine = useMemo(() => linePath(ghost), [ghost]);
   const area = line ? `${line} L ${W} ${H - PAD_B} L 0 ${H - PAD_B} Z` : '';
 
   const seekFromEvent = (clientX: number) => {
@@ -66,11 +63,8 @@ export function IntensityTimeline({ segments, compare, duration, currentTime, mo
   return (
     <section className="panel timeline" style={{ ['--tl' as string]: accent }}>
       <div className="panel-head">
-        <span className="panel-title"><Activity size={14} /> Commentary Intensity</span>
-        <span className="tl-legend mono">
-          <span className="lg lg-main">{mode === 'steered' ? 'Steered' : 'Neutral'}</span>
-          {ghost.length > 0 && <span className="lg lg-ghost">{mode === 'steered' ? 'Neutral' : 'Steered'}</span>}
-        </span>
+        <span className="panel-title"><Activity size={14} /> Script intensity</span>
+
       </div>
 
       <div
@@ -97,7 +91,6 @@ export function IntensityTimeline({ segments, compare, duration, currentTime, mo
                 const y = H - PAD_B - g * (H - PAD_T - PAD_B);
                 return <line key={g} x1="0" x2={W} y1={y} y2={y} className="tl-grid" />;
               })}
-              {ghostLine && <path d={ghostLine} className="tl-ghost" vectorEffect="non-scaling-stroke" />}
               <path d={area} fill="url(#tlFill)" opacity={0.35} />
               <path d={area} fill="url(#tlFill)" clipPath="url(#tlPlayed)" />
               <path d={line} className="tl-line" vectorEffect="non-scaling-stroke" />

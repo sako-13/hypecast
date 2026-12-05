@@ -1,27 +1,90 @@
-# HypeCast backend
+# HypeCast
 
-Run with Python 3.12 or 3.13. Create a virtual environment, install `requirements.txt`, and copy
-`.env.example` to `.env` on first setup. Fill in `GEMINI_API_KEY`, `STEER_URL` and `STEER_TOKEN`.
-Run `.venv/bin/python hypecast.py`. The API listens on http://127.0.0.1:3001.
+HypeCast turns a short sports clip into timed play-by-play and lets a viewer switch between neutral and emotionally directed readings of the same script.
 
-- `GET /api/health` reports steering discovery, configured Gemini model and voice.
-- `POST /api/analyze` accepts multipart field `video` (MP4 or WebM, up to 32 MiB and 60 seconds).
-  It returns `{"segments":[...]}` with id, start, end, text, emotion, intensity and event.
-- `POST /api/synthesize` accepts that response plus `"mode":"neutral"` or `"mode":"steered"`.
-  Reuse the **same** analyzed segments for both takes. Each output segment adds `audioUrl` and
-  `duration` (actual seconds). Resolve audio URLs against the backend origin. Schedule audio at
-  `start` on the video clock. Actual speech length can vary with delivery.
-- The React dev server at localhost:5173 can call the API directly. Provider failures return an
-  HTTP error with a JSON `error` message. Successful WAVs persist under `out/audio/` for reuse.
+## Architecture
 
-Example requests (the second uses jq):
+The React/Vite client uploads a clip to the Python Starlette API. PyAV verifies its format and duration. Gemini watches the clip and returns ordered commentary windows. The backend sends each line to the experimental Deepgram steering gateway, wraps the raw samples in mono 24 kHz PCM16 WAV files, and serves them under `/audio/`. The video clock controls playback in both modes.
+
+Neutral uses the configured voice, an empty dial map and default pace. Steered delivery selects up to two emotion dials advertised by the gateway and sets its supported `pace` parameter. Anticipation blends curiosity with excitement, a reversal uses amazement, and a celebration uses elation and enthusiasm. Nearby calls carry energy and tempo forward. Both takes start from a fresh voice context and preserve the provider's audio samples. The timeline visualizes the script's intended intensity.
+
+## Install and start
+
+Use Python 3.12 or 3.13. From the repository root:
 
 ```sh
-curl -f -F 'video=@clip.mp4;type=video/mp4' http://localhost:3001/api/analyze > /tmp/timeline.json
-jq '. + {mode:"steered"}' /tmp/timeline.json | curl -f -H 'Content-Type: application/json' --data-binary @- http://localhost:3001/api/synthesize
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+test -f .env || cp .env.example .env
 ```
 
-# agent-to-agent-basic
+Fill in the local `.env`. Keep all provider credentials on the backend.
+
+| Variable | Purpose |
+| --- | --- |
+| `GEMINI_API_KEY` | Required for video analysis and shortening overlong lines. |
+| `STEER_URL` | Required for voice discovery and both synthesis modes. Use the event gateway base URL. |
+| `STEER_TOKEN` | Required bearer token for that gateway. |
+| `GEMINI_MODEL` | Optional override. Defaults to `gemini-3.5-flash`. |
+| `HYPECAST_VOICE` | Optional override. Defaults to `flux-kit-en`; the gateway must advertise the voice. |
+
+The separate starter agents below also use `DEEPGRAM_API_KEY`. The HypeCast comparison uses the steering gateway for both modes.
+
+```sh
+.venv/bin/python hypecast.py
+```
+
+In a second terminal, run `cd client && npm ci && npm run dev`. Open **http://localhost:5173**. Vite forwards both `/api` and `/audio` to **http://127.0.0.1:3001**. Direct browser requests from localhost or 127.0.0.1 on port 5173 are allowed by CORS.
+
+## API and integration
+
+| Endpoint | Request | Successful response |
+| --- | --- | --- |
+| `GET /api/health` | No body | `status`, `steering`, `geminiConfigured`, `voice`, `model`. |
+| `POST /api/analyze` | Multipart file field `video`; MP4 or WebM, up to 32 MiB and 60 seconds | `{"segments":[...]}`. Empty means no discernible gameplay. |
+| `POST /api/synthesize` | JSON with the analyzed `segments` and `mode` set to `neutral` or `steered` | Same segments, each with `audioUrl` and measured `duration` in seconds. |
+| `POST /api/fit` | JSON with original seven-field `segments` and `overruns`, mapping affected IDs to their longest measured duration across both takes | Analyze-shaped response with shorter text for affected calls. |
+| `GET /audio/{filename}.wav` | Relative URL from synthesis | WAV bytes. |
+
+Times are seconds from clip start. Segment IDs are strings and intensity is an integer from 0 to 100 on the wire. Example analysis segment from the archery clip:
+
+```json
+{"id":"seg_01","start":0.0,"end":3.0,"text":"Two archers prepare on the line.","emotion":"calm","intensity":20,"event":"archers preparing"}
+```
+
+Example synthesis response from a live single-line test:
+
+```json
+{"segments":[{"id":"1","start":0.0,"end":4.0,"text":"He sends it straight down the middle!","emotion":"calm","intensity":20,"event":"Shot","audioUrl":"/audio/7940737fe91445b68b1010cd9901beb65c08f7f76cc2b788d3a71dd016667f86.wav","duration":1.74}]}
+```
+
+Use the URL returned by your server. Generated WAVs stay on the machine that synthesized them.
+
+```sh
+api=http://127.0.0.1:3001
+curl -fsS "$api/api/health"
+curl -fsS -F 'video=@clip.mp4;type=video/mp4' "$api/api/analyze" > timeline.json
+for mode in neutral steered; do
+  jq --arg mode "$mode" '. + {$mode}' timeline.json |
+    curl -fsS -H 'Content-Type: application/json' --data-binary @- "$api/api/synthesize" > "$mode.json"
+done
+curl -fsS "$api$(jq -r '.segments[0].audioUrl' steered.json)" -o first-steered.wav
+```
+
+Person A should analyze once, submit the identical script for both modes, and preload the returned audio URLs. If a take exceeds its window, submit the maximum duration for each late ID to `/api/fit` once, then synthesize both modes from the revised script. Start each WAV at `start`, seek relative to that time, and stop at `end`. The included client handles this flow. Check HTTP status before reading the body. API failures return `{"error":"message"}`. The [integration guide](HYPECAST_HANDOFF.txt) includes the timing repair example and rehearsal steps.
+
+## Verification and limits
+
+- The running backend reported healthy gateway discovery and Gemini configuration. Gemini analyzed a real 10-second archery MP4 into four commentary windows.
+- Three live steered readings of “He sends it straight down the middle!” returned HTTP 200. Downloaded WAV frame counts confirmed 1.74 seconds for calm, 1.77 for anticipation and 1.04 for celebration.
+- The isolated contract test covers upload, analysis, neutral and steered requests, identical text and voice, duration, static audio downloads, timing repair and cache reuse. Run `.venv/bin/python -m unittest discover -s tests -v`.
+- CORS preflights passed for both supported frontend origins. Cached WAV requests with the frontend origin returned HTTP 200 and the matching allow-origin header.
+- The experimental gateway returned intermittent 502s during neutral and multi-segment synthesis. A healthy discovery response alone cannot guarantee a complete live broadcast. The backend bounds concurrency at two requests per process and caches successful WAVs for retry. A shortened take can still exceed its window and the player cuts it off at the declared end.
+- Registry access prevented a clean frontend dependency installation during final verification. Production build and browser playback remain unverified.
+- To produce the standalone three-style sample, run `.venv/bin/python demo_styles.py` with provider access. The output goes to `out/style-demo/`.
+
+## Included voice-agent starters
+
 
 Two small starters for voice agents on Deepgram, with voices you can **steer**: excited, sarcastic,
 whispering, an Irish accent, a cowboy.

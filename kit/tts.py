@@ -38,6 +38,7 @@ class Tts:
         self.steering = False  # True once the gateway answered
         self.note = ""  # why steering is off
         self.dials: dict[str, str] = {}  # every dial the gateway has: name -> group (emotion, accent, character)
+        self.dial_ranges: dict[str, tuple[float, float]] = {}
         self.voices: list[str] = []
         self._contexts: dict[str, str] = {}  # voice -> last x-context-id, so the voice carries over
         self._http: aiohttp.ClientSession | None = None
@@ -55,7 +56,10 @@ class Tts:
             self.note = "STEER_URL and STEER_TOKEN aren't in .env"
             return
         try:
-            self.dials = {d["name"]: d.get("group", "") for d in (await self._get("/dials"))["dials"]}
+            catalog = (await self._get("/dials"))["dials"]
+            self.dials = {d["name"]: d.get("group", "") for d in catalog}
+            self.dial_ranges = {d["name"]: (d["min"], d["max"]) for d in catalog
+                                if "min" in d and "max" in d}
             self.voices = (await self._get("/voices"))["voices"]
             self.steering = True
         except Exception as e:
@@ -67,9 +71,11 @@ class Tts:
         return found or ["excited", "curious", "sarcastic", "sympathetic", "serene", "angry", "sad",
                          "whisper", "confident", "playful_chill", "skeptical", "joyful"]
 
-    async def speak(self, voice: str, text: str, dials: dict[str, float]) -> AsyncIterator[bytes]:
+    async def speak(self, voice: str, text: str, dials: dict[str, float], *,
+                    pace: float = 1.0, fresh_context: bool = False) -> AsyncIterator[bytes]:
         """Say one sentence. Yields PCM16 24 kHz chunks; the first one is at least 0.75 s (or the whole line)."""
-        chunks = self._steer(voice, text, dials) if self.steering else self._plain(voice, text)
+        chunks = (self._steer(voice, text, dials, pace=pace, fresh_context=fresh_context)
+                  if self.steering else self._plain(voice, text))
         held = bytearray()
         async for chunk in chunks:
             if held is not None:
@@ -88,13 +94,17 @@ class Tts:
 
     # -- the two backends ------------------------------------------------------------------------
 
-    async def _steer(self, voice: str, text: str, dials: dict[str, float]) -> AsyncIterator[bytes]:
-        body = {"voice": voice, "text": text[:600], "dials": dials, "context_id": self._contexts.get(voice)}
+    async def _steer(self, voice: str, text: str, dials: dict[str, float], *,
+                     pace: float = 1.0, fresh_context: bool = False) -> AsyncIterator[bytes]:
+        context = None if fresh_context else self._contexts.get(voice)
+        body = {"voice": voice, "text": text[:600], "dials": dials, "context_id": context}
+        if pace != 1.0:
+            body["pace"] = pace
         headers = {"Authorization": f"Bearer {self.steer_token}"}
         for wait in (*RETRY_WAITS, None):
             async with self._session().post(f"{self.steer_url}/speak", json=body, headers=headers) as resp:
                 if resp.status == 200:
-                    if resp.headers.get("x-context-id"):
+                    if not fresh_context and resp.headers.get("x-context-id"):
                         self._contexts[voice] = resp.headers["x-context-id"]
                     async for chunk in _whole_samples(resp):
                         yield chunk

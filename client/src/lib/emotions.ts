@@ -27,6 +27,7 @@ export const FAMILIES: Record<EmotionFamily, FamilyStyle> = {
 const ALIASES: Record<string, EmotionFamily> = {
   // HypeCast labels
   calm: 'calm', analytical: 'analytical', anticipation: 'anticipation', excited: 'excited',
+  urgent: 'excited', celebration: 'explosive', aftermath: 'calm',
   explosive: 'explosive', surprised: 'surprised', disappointed: 'disappointed', neutral: 'neutral',
   // common synonyms
   tense: 'anticipation', building: 'anticipation', suspense: 'anticipation', ecstatic: 'explosive',
@@ -62,7 +63,7 @@ const DIRECTIONS: Record<EmotionFamily, string> = {
   excited: 'Bright and lifted — quick energy, punch the action verbs.',
   explosive: 'Full release — maximum energy, elongate the key word and let it ring.',
   surprised: 'Sudden lift — a beat of disbelief, then the reaction.',
-  disappointed: 'Drop the pitch — slower tail, the sigh of what-might-have-been.',
+  disappointed: 'Slower and sympathetic, with a trace of frustration at the missed chance.',
   neutral: 'Even, informative delivery with no emotional colouring.',
 };
 

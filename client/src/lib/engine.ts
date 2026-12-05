@@ -5,8 +5,8 @@
  * media event) `tick()` derives what should be audible from video.currentTime alone:
  *
  *   - exactly one segment is "active" at a time → no overlap or duplicates
- *   - each segment owns a window [start, nextStart); audio is faded and stopped
- *     before the next segment begins, even if it runs long
+ *   - each segment owns a window [start, end); audio is faded and stopped
+ *     at its declared end, even if it runs long
  *   - audio offset = video.currentTime - segment.start, so seeks land mid-line
  *   - drift beyond DRIFT_TOLERANCE is corrected by re-seeking the audio
  *   - pause / seeking / stalled / ended video ⇒ audio paused
@@ -27,7 +27,7 @@ export interface EngineSegment {
 interface Track {
   seg: EngineSegment;
   audio: HTMLAudioElement;
-  windowEnd: number; // next segment's start (hard stop)
+  windowEnd: number; // declared end (hard stop)
   ready: boolean;
   failed: boolean;
   retryAfter: number; // ms timestamp — backoff after a rejected play()
@@ -50,7 +50,6 @@ export interface EngineState {
 
 const DRIFT_TOLERANCE = 0.3; // seconds
 const FADE = 0.18; // seconds of fade-out before a hard window end
-const END_EPSILON = 0.06;
 
 export class CommentaryEngine {
   private video: HTMLVideoElement | null = null;
@@ -112,9 +111,7 @@ export class CommentaryEngine {
   load(mode: Mode, segments: EngineSegment[], timeoutMs = 15000): Promise<PreloadState> {
     this.disposeMode(mode);
     const sorted = [...segments].filter((s) => s.audioUrl).sort((a, b) => a.start - b.start);
-    const all = [...segments].sort((a, b) => a.start - b.start);
     const tracks: Track[] = sorted.map((seg) => {
-      const next = all.find((o) => o.start > seg.start + 1e-3);
       const audio = new Audio();
       audio.preload = 'auto';
       audio.volume = this.volume;
@@ -122,7 +119,7 @@ export class CommentaryEngine {
       const track: Track = {
         seg,
         audio,
-        windowEnd: next ? next.start : Number.POSITIVE_INFINITY,
+        windowEnd: seg.end,
         ready: false,
         failed: false,
         retryAfter: 0,
@@ -222,9 +219,9 @@ export class CommentaryEngine {
       const offset = t - track.seg.start;
       const shouldPlay = !v.paused && !v.ended && !v.seeking && !this.stalled;
 
-      // Graceful cutoff: fade out over FADE seconds before the next segment.
+      // Graceful cutoff: fade out over FADE seconds before the declared end of an overlong call.
       const remaining = track.windowEnd - t;
-      const gain = remaining < FADE ? Math.max(0, remaining / FADE) : 1;
+      const gain = this.audioDuration(track) > track.windowEnd - track.seg.start && remaining < FADE ? Math.max(0, remaining / FADE) : 1;
       a.volume = this.volume * gain;
 
       if (shouldPlay) {
@@ -267,7 +264,7 @@ export class CommentaryEngine {
     if (tr.failed) return null;
     if (t >= tr.windowEnd) return null;
     const dur = this.audioDuration(tr);
-    if (t - tr.seg.start >= dur - END_EPSILON) return null; // clip finished naturally
+    if (t - tr.seg.start >= dur) return null; // clip finished naturally
     return tr;
   }
 

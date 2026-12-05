@@ -7,7 +7,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       '/api': {
-        target: 'http://localhost:3001',
+        target: 'http://127.0.0.1:3001',
         changeOrigin: true,
         configure: (proxy) => {
           // Return a clear JSON error instead of an opaque 500 when server/ isn't running.
@@ -20,7 +20,7 @@ export default defineConfig({
           });
         },
       },
-      '/audio': { target: 'http://localhost:3001', changeOrigin: true },
+      '/audio': { target: 'http://127.0.0.1:3001', changeOrigin: true },
     },
   },
 });

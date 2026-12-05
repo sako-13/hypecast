@@ -6,6 +6,11 @@
 *.key
 *.token
 credentials*.json
+credentials/
+secrets/
+.aws/
+client_secret*.json
+service-account*.json
 
 # Audio and run logs
 *.wav
@@ -30,3 +35,4 @@ venv/
 # Local uploaded clips and demo media
 *.mp4
 *.webm
+uploads/
