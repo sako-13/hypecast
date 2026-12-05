@@ -1,5 +1,5 @@
 import { useMemo, useRef } from 'react';
-import { Activity, Flag } from 'lucide-react';
+import { Activity, Flag, Flame } from 'lucide-react';
 import type { Mode, Segment } from '../lib/types';
 import { emotionColor, fmtTime } from '../lib/format';
 
@@ -9,6 +9,7 @@ interface Props {
   duration: number;
   currentTime: number;
   mode: Mode;
+  highlightId: Segment['id'] | null;
   onSeek: (t: number) => void;
   disabled: boolean;
 }
@@ -42,7 +43,7 @@ function linePath(pts: { x: number; y: number }[]) {
   return `${d} L ${W} ${pts[pts.length - 1].y}`;
 }
 
-export function IntensityTimeline({ segments, compare, duration, currentTime, mode, onSeek, disabled }: Props) {
+export function IntensityTimeline({ segments, compare, duration, currentTime, mode, highlightId, onSeek, disabled }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const dur = duration || Math.max(1, ...segments.map((s) => s.end), ...compare.map((s) => s.end));
 
@@ -125,6 +126,7 @@ export function IntensityTimeline({ segments, compare, duration, currentTime, mo
                   disabled={disabled}
                   aria-label={`Seek to ${fmtTime(seg.start)}, ${seg.emotion}, intensity ${Math.round(seg.intensity * 100)}%`}
                 >
+                  {seg.id === highlightId && <span className="tl-peak"><Flame size={10} /></span>}
                   <span className="tl-tip mono">
                     {fmtTime(seg.start)} · <b>{seg.emotion}</b> · {Math.round(seg.intensity * 100)}%
                   </span>
@@ -147,7 +149,7 @@ export function IntensityTimeline({ segments, compare, duration, currentTime, mo
             ))}
           </>
         ) : (
-          <div className="tl-empty">Generate commentary to see the intensity curve</div>
+          <div className="tl-empty">Intensity curve appears once commentary is generated</div>
         )}
         <div className="tl-playhead" style={{ left: `${pct}%` }} />
       </div>

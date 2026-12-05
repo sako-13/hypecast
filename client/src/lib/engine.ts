@@ -31,6 +31,7 @@ interface Track {
   ready: boolean;
   failed: boolean;
   retryAfter: number; // ms timestamp — backoff after a rejected play()
+  blobUrl: string | null; // in-memory copy, revoked on dispose
 }
 
 export interface PreloadState {
@@ -125,6 +126,7 @@ export class CommentaryEngine {
         ready: false,
         failed: false,
         retryAfter: 0,
+        blobUrl: null,
       };
       return track;
     });
@@ -141,8 +143,18 @@ export class CommentaryEngine {
       tracks.forEach((t) => {
         t.audio.addEventListener('canplaythrough', () => { if (!t.ready) { t.ready = true; done(); } }, { once: true });
         t.audio.addEventListener('error', () => { if (!t.failed && !t.ready) { t.failed = true; done(); } }, { once: true });
-        t.audio.src = t.seg.audioUrl!;
-        t.audio.load();
+        // Fetch each clip fully into memory first: a blob: URL is always seekable, even
+        // when the server doesn't support HTTP Range requests (which breaks mid-clip seeks).
+        // Falls back to streaming the URL directly if the fetch fails (e.g. CORS).
+        fetch(t.seg.audioUrl!)
+          .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.blob(); })
+          .then((b) => {
+            if (this.tracks[mode] !== tracks) return; // superseded by a newer load
+            t.blobUrl = URL.createObjectURL(b);
+            t.audio.src = t.blobUrl;
+          })
+          .catch(() => { if (this.tracks[mode] === tracks) t.audio.src = t.seg.audioUrl!; })
+          .finally(() => { if (this.tracks[mode] === tracks) t.audio.load(); });
       });
       setTimeout(() => resolve(this.preloadState(mode)), timeoutMs);
     });
@@ -284,6 +296,7 @@ export class CommentaryEngine {
       t.audio.pause();
       t.audio.removeAttribute('src');
       t.audio.load();
+      if (t.blobUrl) URL.revokeObjectURL(t.blobUrl);
     }
     this.tracks[mode] = [];
   }

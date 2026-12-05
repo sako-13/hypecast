@@ -1,29 +1,38 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, AudioLines, FlaskConical, Loader2, Mic2, Pause, Play, RotateCcw, Sparkles, Volume1, Volume2, VolumeX, X,
+  AlertTriangle, AudioLines, Flame, Loader2, Mic2, Pause, Play, RotateCcw, RotateCw, Sparkles, Volume1, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { TopNav } from './components/TopNav';
 import { VideoStage } from './components/VideoStage';
 import { IntensityTimeline } from './components/IntensityTimeline';
 import { Sidebar } from './components/Sidebar';
+import { PipelineOverlay } from './components/PipelineOverlay';
 import { analyzeVideo, synthesizeSegments } from './lib/api';
-import { getMockSegments } from './lib/mock';
-import { buildTestTracks, revokeTracks } from './lib/testAudio';
 import { useCommentaryEngine } from './lib/useCommentaryEngine';
 import { fmtTime } from './lib/format';
-import type { DataSource, LoadedVideo, Mode, Segment, Status, SynthesizedSegment } from './lib/types';
+import { IDLE_STAGES, STAGES, type Phase, type PipelineStages, type StageId, type StageStatus } from './lib/pipeline';
+import type { LoadedVideo, Mode, Segment, SynthesizedSegment } from './lib/types';
 
 type SynthCache = Record<Mode, SynthesizedSegment[] | null>;
 const EMPTY_SYNTH: SynthCache = { steered: null, neutral: null };
 const OTHER: Record<Mode, Mode> = { steered: 'neutral', neutral: 'steered' };
+const MODES: Mode[] = ['steered', 'neutral'];
+
+class StageError extends Error {
+  stage: StageId;
+  constructor(stage: StageId, message: string) { super(message); this.stage = stage; }
+}
 
 export default function App() {
   const [video, setVideo] = useState<LoadedVideo | null>(null);
   const [segments, setSegments] = useState<Segment[]>([]);
   const [synth, setSynth] = useState<SynthCache>(EMPTY_SYNTH);
-  const [source, setSource] = useState<DataSource>('none');
-  const [status, setStatus] = useState<Status>('idle');
+  const [phase, setPhase] = useState<Phase>('idle');
+  const [stages, setStages] = useState<PipelineStages>(IDLE_STAGES);
+  const [failedAt, setFailedAt] = useState<StageId | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [overlayDismissed, setOverlayDismissed] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>('steered');
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
@@ -35,33 +44,46 @@ export default function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const synthRef = useRef<SynthCache>(EMPTY_SYNTH);
+  const segmentsRef = useRef<Segment[]>([]);
   synthRef.current = synth;
+  segmentsRef.current = segments;
 
   const { engine, state: engineState } = useCommentaryEngine();
 
   // ---- derived ----
   const displaySegments = useMemo<Segment[]>(() => synth[mode]?.length ? synth[mode]! : segments, [segments, synth, mode]);
   const compareSegments = useMemo<Segment[]>(() => synth[OTHER[mode]] ?? [], [synth, mode]);
-
   const current = useMemo(
     () => displaySegments.find((s) => currentTime >= s.start && currentTime < s.end) ?? null,
     [displaySegments, currentTime],
   );
   const audioIds = useMemo(() => new Set((synth[mode] ?? []).filter((s) => s.audioUrl).map((s) => s.id)), [synth, mode]);
   const speakingId = engineState.speaking ? engineState.activeId : null;
+  const highlight = useMemo(() => {
+    if (!displaySegments.length) return null;
+    return [...displaySegments].sort((a, b) => b.intensity - a.intensity || (b.event ? 1 : 0) - (a.event ? 1 : 0))[0];
+  }, [displaySegments]);
+  const hasCommentary = !!(synth.steered || synth.neutral);
 
   // ---- engine wiring ----
   useEffect(() => { engine.attach(videoRef.current); }, [engine, video]);
   useEffect(() => { engine.setVolume(commentaryVol); }, [engine, commentaryVol]);
   useEffect(() => { engine.setMode(mode); }, [engine, mode]);
 
+  const setStage = useCallback((id: StageId, status: StageStatus, detail?: string) => {
+    setStages((prev) => ({ ...prev, [id]: { status, detail } }));
+  }, []);
+
   const resetCommentary = useCallback(() => {
     abortRef.current?.abort();
     engine.clear();
-    revokeTracks(synthRef.current);
     setSynth(EMPTY_SYNTH);
     setSegments([]);
-    setSource('none');
+    setStages(IDLE_STAGES);
+    setPhase('idle');
+    setFailedAt(null);
+    setError(null);
+    setNotice(null);
   }, [engine]);
 
   // ---- video lifecycle ----
@@ -71,8 +93,6 @@ export default function App() {
       if (prev) URL.revokeObjectURL(prev.url);
       return { file, url: URL.createObjectURL(file), name: file.name, size: file.size };
     });
-    setStatus('idle');
-    setError(null);
     setCurrentTime(0);
     setDuration(0);
     setPlaying(false);
@@ -84,24 +104,25 @@ export default function App() {
     const onMeta = () => setDuration(v.duration || 0);
     const onPlay = () => setPlaying(true);
     const onPause = () => setPlaying(false);
-    const onSeek = () => setCurrentTime(v.currentTime);
+    const onTime = () => setCurrentTime(v.currentTime);
     v.addEventListener('loadedmetadata', onMeta);
+    v.addEventListener('durationchange', onMeta);
     v.addEventListener('play', onPlay);
     v.addEventListener('pause', onPause);
     v.addEventListener('ended', onPause);
-    v.addEventListener('seeked', onSeek);
-    v.addEventListener('timeupdate', onSeek);
+    v.addEventListener('seeked', onTime);
+    v.addEventListener('timeupdate', onTime);
     return () => {
       v.removeEventListener('loadedmetadata', onMeta);
+      v.removeEventListener('durationchange', onMeta);
       v.removeEventListener('play', onPlay);
       v.removeEventListener('pause', onPause);
       v.removeEventListener('ended', onPause);
-      v.removeEventListener('seeked', onSeek);
-      v.removeEventListener('timeupdate', onSeek);
+      v.removeEventListener('seeked', onTime);
+      v.removeEventListener('timeupdate', onTime);
     };
   }, [video]);
 
-  // smooth playhead while playing
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
@@ -127,112 +148,160 @@ export default function App() {
     if (v.paused || v.ended) v.play().catch(() => {}); else v.pause();
   }, []);
 
-  const restart = useCallback(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    v.currentTime = 0;
-    setCurrentTime(0);
-    v.play().catch(() => {});
-  }, []);
-
-  const seek = useCallback((t: number) => {
+  const seek = useCallback((t: number, play = false) => {
     const v = videoRef.current;
     if (!v) return;
     v.currentTime = Math.max(0, Math.min(t + 0.001, v.duration || t)); // +1ms lands inside the segment
     setCurrentTime(v.currentTime);
+    if (play) v.play().catch(() => {});
   }, []);
 
-  // ---- generation ----
-  const loadIntoEngine = useCallback(async (tracks: Partial<SynthCache>) => {
-    setStatus('preloading');
-    await Promise.all(
-      (Object.entries(tracks) as [Mode, SynthesizedSegment[] | null][])
-        .filter(([, list]) => list)
-        .map(([m, list]) => engine.load(m, list!)),
-    );
-    setStatus('ready');
-  }, [engine]);
+  const restart = useCallback(() => seek(0, true), [seek]);
+  const replayHighlight = useCallback(() => { if (highlight) seek(highlight.start, true); }, [highlight, seek]);
 
-  const generate = useCallback(async () => {
+  // ---- generation pipeline ----
+  const runPipeline = useCallback(async (from: StageId) => {
     if (!video) return;
-    resetCommentary();
+    abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+    const { signal } = ctrl;
+    setPhase('running');
     setError(null);
-    setStatus('analyzing');
+    setFailedAt(null);
+    setNotice(null);
+    setOverlayDismissed(false);
+    let stage: StageId = from;
+
     try {
-      const segs = await analyzeVideo(video.file, ctrl.signal);
-      setSegments(segs);
-      setSource('live');
-      setStatus('synthesizing');
-      // Synthesize BOTH modes up front so A/B switching is instant.
-      const [a, b] = await Promise.allSettled([
-        synthesizeSegments(segs, mode, ctrl.signal),
-        synthesizeSegments(segs, OTHER[mode], ctrl.signal),
-      ]);
-      if (ctrl.signal.aborted) return;
-      if (a.status === 'rejected') throw a.reason;
-      const cache: SynthCache = { ...EMPTY_SYNTH, [mode]: a.value, [OTHER[mode]]: b.status === 'fulfilled' ? b.value : null };
-      setSynth(cache);
-      await loadIntoEngine(cache);
+      // 1+2. Analyze gameplay → commentary script (one server request: /api/analyze)
+      let segs = segmentsRef.current;
+      if (from === 'analyze' || from === 'write' || !segs.length) {
+        engine.clear();
+        setSynth(EMPTY_SYNTH);
+        synthRef.current = EMPTY_SYNTH;
+        setSegments([]);
+        setStages(IDLE_STAGES);
+        stage = 'analyze';
+        setStage('analyze', 'active', 'Uploading clip · 0%');
+        setStage('write', 'pending', 'Returned with the analysis');
+        segs = await analyzeVideo(video.file, signal, (p) =>
+          setStage('analyze', 'active', p.phase === 'uploading'
+            ? `Uploading clip · ${Math.round(p.uploaded * 100)}%`
+            : 'Detecting key moments and intensity…'),
+        );
+        setStage('analyze', 'done', `${segs.filter((s) => s.event).length} events detected`);
+        stage = 'write';
+        setSegments(segs);
+        segmentsRef.current = segs;
+        setStage('write', 'done', `${segs.length} commentary lines written`);
+      } else {
+        setStages((prev) => ({ ...prev, steer: { status: 'pending' }, prepare: { status: 'pending' } }));
+      }
+
+      // 3. Steer vocal delivery — both modes in parallel so A/B is instant
+      stage = 'steer';
+      const need = MODES.filter((m) => !synthRef.current[m]);
+      const label = (m: Mode) => (m === 'steered' ? 'Steered' : 'Neutral');
+      setStage('steer', 'active', `Voicing ${need.map(label).join(' + ')} tracks…`);
+      const results = await Promise.allSettled(need.map((m) => synthesizeSegments(segs, m, signal)));
+      if (signal.aborted) return;
+      const next: SynthCache = { ...synthRef.current };
+      const failures: string[] = [];
+      results.forEach((r, i) => {
+        if (r.status === 'fulfilled') next[need[i]] = r.value;
+        else failures.push(`${label(need[i])}: ${(r.reason as Error).message}`);
+      });
+      setSynth(next);
+      synthRef.current = next;
+      if (!next.steered) throw new StageError('steer', failures.join(' · ') || 'Steered synthesis failed');
+      if (!next.neutral) {
+        setStage('steer', 'warn', 'Steered ready · Neutral failed');
+        setNotice(`Neutral comparison track unavailable — ${failures.join(' · ')}`);
+      } else {
+        setStage('steer', 'done', 'Steered + Neutral voice tracks ready');
+      }
+
+      // 4. Prepare broadcast — preload every clip
+      stage = 'prepare';
+      setStage('prepare', 'active');
+      const loaded = await Promise.all(
+        MODES.filter((m) => next[m] && (from === 'prepare' || need.includes(m))).map(async (m) => [m, await engine.load(m, next[m]!)] as const),
+      );
+      if (signal.aborted) return;
+      const steeredLoad = loaded.find(([m]) => m === 'steered')?.[1];
+      if (steeredLoad && steeredLoad.total > 0 && steeredLoad.failed === steeredLoad.total) {
+        throw new StageError('prepare', 'None of the commentary audio clips could be loaded. Check the audioUrl values from /api/synthesize.');
+      }
+      const failedClips = loaded.reduce((n, [, p]) => n + p.failed, 0);
+      const pending = loaded.reduce((n, [, p]) => n + (p.total - p.ready - p.failed), 0);
+      if (failedClips) {
+        setStage('prepare', 'warn', `${failedClips} clip(s) failed to load`);
+        setNotice((n) => n ?? `${failedClips} commentary clip(s) failed to load and will be skipped.`);
+      } else {
+        setStage('prepare', 'done', pending ? 'On air · finishing buffering' : 'On air');
+      }
+      setPhase('ready');
+      if (videoRef.current?.paused) seek(0);
     } catch (e) {
-      if ((e as Error).name === 'AbortError') return;
+      if ((e as Error).name === 'AbortError' || signal.aborted) return;
+      const failed = e instanceof StageError ? e.stage : stage;
+      setStage(failed, 'error', 'Failed');
+      setFailedAt(failed);
       setError((e as Error).message);
-      setStatus('error');
+      setPhase('error');
     }
-  }, [video, mode, resetCommentary, loadIntoEngine]);
+  }, [video, engine, setStage, seek]);
 
-  const loadMock = useCallback(async () => {
-    resetCommentary();
-    setError(null);
-    const segs = getMockSegments(videoRef.current?.duration || duration || 44);
-    const tracks = buildTestTracks(segs);
-    setSegments(segs);
-    setSynth(tracks);
-    setSource('mock');
-    await loadIntoEngine(tracks);
-  }, [duration, resetCommentary, loadIntoEngine]);
+  const generate = useCallback(() => { resetCommentary(); runPipeline('analyze'); }, [resetCommentary, runPipeline]);
+  const retry = useCallback(() => runPipeline(failedAt ?? 'analyze'), [runPipeline, failedAt]);
+  const cancel = useCallback(() => {
+    abortRef.current?.abort();
+    const active = STAGES.find((s) => stages[s.id].status === 'active')?.id ?? 'analyze';
+    setStage(active, 'error', 'Cancelled');
+    setFailedAt(active);
+    setError('Generation was cancelled.');
+    setPhase('error');
+  }, [stages, setStage]);
 
-  const switchMode = useCallback(async (m: Mode) => {
-    if (m === mode) return;
-    setMode(m); // engine keeps the video position and re-aligns the new track
-    if (source !== 'live' || !segments.length || synthRef.current[m]) return;
-    // Lazily synthesize a mode that failed or was skipped earlier.
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    try {
-      setError(null);
-      setStatus('synthesizing');
-      const out = await synthesizeSegments(segments, m, ctrl.signal);
-      setSynth((prev) => ({ ...prev, [m]: out }));
-      await loadIntoEngine({ [m]: out });
-    } catch (e) {
-      if ((e as Error).name === 'AbortError') return;
-      setError((e as Error).message);
-      setStatus('error');
-    }
-  }, [mode, source, segments, loadIntoEngine]);
+  const retryNeutral = useCallback(() => runPipeline('steer'), [runPipeline]);
 
-  // keyboard: space = play/pause, M = A/B toggle
+  const switchMode = useCallback((m: Mode) => { if (m !== mode) setMode(m); }, [mode]);
+
+  // keyboard: space = play/pause, M = A/B toggle, H = replay highlight
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement) return;
+      if (e.target instanceof HTMLInputElement || e.metaKey || e.ctrlKey) return;
       if (e.code === 'Space' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); togglePlay(); }
-      if (e.code === 'KeyM' && !e.metaKey && !e.ctrlKey) switchMode(OTHER[mode]);
+      if (e.code === 'KeyM') switchMode(OTHER[mode]);
+      if (e.code === 'KeyH') replayHighlight();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [togglePlay, switchMode, mode]);
+  }, [togglePlay, switchMode, replayHighlight, mode]);
 
-  useEffect(() => () => resetCommentary(), [resetCommentary]);
+  useEffect(() => () => { abortRef.current?.abort(); engine.clear(); }, [engine]);
 
-  const busy = status === 'analyzing' || status === 'synthesizing' || status === 'preloading';
+  const busy = phase === 'running';
+  const activeStage = STAGES.find((s) => stages[s.id].status === 'active');
+  const prepareDetail = (() => {
+    const p = engineState.preload;
+    const total = p.steered.total + p.neutral.total;
+    return total ? `Buffering commentary audio · ${p.steered.ready + p.neutral.ready}/${total} clips` : 'Buffering commentary audio…';
+  })();
+  const stagesView: PipelineStages = stages.prepare.status === 'active'
+    ? { ...stages, prepare: { status: 'active', detail: prepareDetail } }
+    : stages;
+
+  const navTone = phase === 'running' ? 'busy' : phase === 'error' ? 'error' : phase === 'ready' ? 'ready' : 'idle';
+  const navLabel = phase === 'running' ? (activeStage?.label ?? 'Working') : phase === 'error' ? 'Error' : phase === 'ready' ? 'On air' : video ? 'Clip loaded' : 'Standby';
   const VolIcon = muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
   const pre = engineState.preload[mode];
+  const neutralMissing = phase === 'ready' && !synth.neutral;
 
   return (
     <div className="app">
-      <TopNav source={source} status={status} />
+      <TopNav statusLabel={navLabel} tone={navTone} />
 
       <main className="layout">
         <div className="main-col">
@@ -240,24 +309,40 @@ export default function App() {
             video={video}
             videoRef={videoRef}
             onFile={loadFile}
-            onRejected={(m) => setError(m)}
-            current={current}
+            onRejected={(m) => setNotice(m)}
+            current={hasCommentary ? current : null}
             speaking={speakingId !== null && speakingId === current?.id}
             mode={mode}
-            source={source}
+            hasCommentary={hasCommentary}
             onTogglePlay={togglePlay}
-          />
+            locked={busy}
+          >
+            {!overlayDismissed && (
+              <PipelineOverlay
+                phase={phase}
+                stages={stagesView}
+                failedAt={failedAt}
+                error={error}
+                onRetry={retry}
+                onCancel={cancel}
+                onDismiss={() => setOverlayDismissed(true)}
+              />
+            )}
+          </VideoStage>
 
-          {error && (
+          {phase === 'error' && overlayDismissed && (
             <div className="alert">
               <AlertTriangle size={15} />
               <span className="alert-msg">{error}</span>
-              {video && status === 'error' && (
-                <button className="ghost-btn mock-btn" onClick={loadMock}>
-                  <FlaskConical size={13} /> Preview with mock data + test tones
-                </button>
-              )}
-              <button className="icon-btn" onClick={() => setError(null)} aria-label="Dismiss"><X size={14} /></button>
+              <button className="ghost-btn" onClick={retry}><RotateCw size={13} /> Retry</button>
+            </div>
+          )}
+          {notice && (
+            <div className="alert alert-warn">
+              <AlertTriangle size={15} />
+              <span className="alert-msg">{notice}</span>
+              {neutralMissing && <button className="ghost-btn" onClick={retryNeutral}><RotateCw size={13} /> Retry neutral</button>}
+              <button className="icon-btn" onClick={() => setNotice(null)} aria-label="Dismiss"><X size={14} /></button>
             </div>
           )}
           {engineState.blocked && (
@@ -313,12 +398,16 @@ export default function App() {
 
             <div className="spacer" />
 
-            <button className="gen-btn" onClick={generate} disabled={!video || busy}>
-              {busy ? <Loader2 size={16} className="spin" /> : <Sparkles size={16} />}
-              {status === 'analyzing' ? 'Analyzing…'
-                : status === 'synthesizing' ? 'Synthesizing voices…'
-                : status === 'preloading' ? 'Buffering audio…'
-                : 'Generate Commentary'}
+            <button
+              className="hl-btn" onClick={replayHighlight} disabled={!highlight || !video}
+              title={highlight ? `Jump to ${fmtTime(highlight.start)} — ${highlight.event ?? highlight.emotion} (${Math.round(highlight.intensity * 100)}%) · H` : 'Generate commentary first'}
+            >
+              <Flame size={15} /> Replay Highlight
+            </button>
+
+            <button className="gen-btn" onClick={phase === 'error' ? retry : generate} disabled={!video || busy}>
+              {busy ? <Loader2 size={16} className="spin" /> : phase === 'error' ? <RotateCw size={16} /> : <Sparkles size={16} />}
+              {busy ? (activeStage?.label ?? 'Working') + '…' : phase === 'error' ? 'Retry' : phase === 'ready' ? 'Regenerate' : 'Generate Commentary'}
             </button>
           </div>
 
@@ -331,13 +420,9 @@ export default function App() {
               <span className="ab-thumb" data-mode={mode} />
               {(['neutral', 'steered'] as Mode[]).map((m) => {
                 const p = engineState.preload[m];
-                const ready = p.total > 0 && p.ready === p.total;
+                const ready = p.total > 0 && p.ready + p.failed === p.total;
                 return (
-                  <button
-                    key={m} role="tab" aria-selected={mode === m}
-                    className={mode === m ? 'on' : ''}
-                    onClick={() => switchMode(m)}
-                  >
+                  <button key={m} role="tab" aria-selected={mode === m} className={mode === m ? 'on' : ''} onClick={() => switchMode(m)}>
                     <span className="ab-key">{m === 'neutral' ? 'A' : 'B'}</span>
                     {m === 'neutral' ? 'Neutral' : <><Sparkles size={13} /> Emotionally Steered</>}
                     <span className={`ab-dot ${ready ? 'ok' : p.total ? 'loading' : ''}`} title={p.total ? `${p.ready}/${p.total} clips cached` : 'Not generated'} />
@@ -348,12 +433,13 @@ export default function App() {
           </div>
 
           <IntensityTimeline
-            segments={displaySegments}
+            segments={hasCommentary ? displaySegments : []}
             compare={compareSegments}
             duration={duration}
             currentTime={currentTime}
             mode={mode}
-            onSeek={seek}
+            highlightId={highlight?.id ?? null}
+            onSeek={(t) => seek(t)}
             disabled={!video}
           />
         </div>
@@ -362,11 +448,12 @@ export default function App() {
           segments={displaySegments}
           activeId={current?.id ?? null}
           speakingId={speakingId}
+          highlightId={highlight?.id ?? null}
+          currentTime={currentTime}
           mode={mode}
-          source={source}
-          status={status}
+          busy={busy}
           audioIds={audioIds}
-          onSeek={seek}
+          onSeek={(t) => seek(t)}
         />
       </main>
     </div>

@@ -1,21 +1,11 @@
-import { AudioWaveform, Radio, Zap } from 'lucide-react';
-import type { DataSource, Status } from '../lib/types';
+import { AudioWaveform, Zap } from 'lucide-react';
 
 interface Props {
-  source: DataSource;
-  status: Status;
+  statusLabel: string;
+  tone: 'idle' | 'busy' | 'ready' | 'error';
 }
 
-const STATUS_LABEL: Record<Status, string> = {
-  idle: 'Standby',
-  analyzing: 'Analyzing',
-  synthesizing: 'Synthesizing',
-  preloading: 'Buffering',
-  ready: 'Ready',
-  error: 'Error',
-};
-
-export function TopNav({ source, status }: Props) {
+export function TopNav({ statusLabel, tone }: Props) {
   return (
     <header className="nav">
       <div className="brand">
@@ -24,19 +14,8 @@ export function TopNav({ source, status }: Props) {
         <span className="brand-divider" />
         <span className="brand-sub">AI Commentary Studio</span>
       </div>
-
       <div className="nav-right">
-        {source === 'mock' && (
-          <span className="pill pill-mock" title="Hand-written placeholder data, not AI output">
-            MOCK DATA + TEST TONES · NOT AI OUTPUT
-          </span>
-        )}
-        {source === 'live' && (
-          <span className="pill pill-live"><Radio size={12} /> LIVE BACKEND</span>
-        )}
-        <span className={`pill pill-status s-${status}`}>
-          <span className="dot" /> {STATUS_LABEL[status]}
-        </span>
+        <span className={`pill pill-status t-${tone}`}><span className="dot" /> {statusLabel}</span>
         <span className="powered">
           <AudioWaveform size={14} /> Powered by <strong>Deepgram</strong>
         </span>
