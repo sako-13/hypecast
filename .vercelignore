@@ -1,0 +1,12 @@
+# Never upload secrets or local artifacts
+.env
+.env.*
+!.env.example
+.venv/
+out/
+client/node_modules/
+client/dist/
+client/public/demo/
+uploads/
+credentials/
+secrets/

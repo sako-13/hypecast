@@ -6,7 +6,7 @@ const API = process.env.HYPECAST_API || 'http://127.0.0.1:3001';
 
 export default defineConfig({
   plugins: [react()],
-  // `npm run preview` mirrors the production routing (Vercel rewrites /api and /audio to the backend)
+  // `npm run preview` mirrors the production routing (Vercel rewrites /api and /audio to the Python function)
   preview: { port: 4173, proxy: { '/api': { target: API, changeOrigin: true }, '/audio': { target: API, changeOrigin: true } } },
   server: {
     port: 5173,

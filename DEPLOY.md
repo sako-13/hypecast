@@ -1,52 +1,62 @@
-# Deploying HypeCast
+# Deploying HypeCast on Vercel
 
-Frontend on **Vercel** (static Vite build) and backend on **Render** (`hypecast.py`, unchanged).
-Vercel forwards `/api/*` and `/audio/*` to Render, so the browser only ever talks to one origin.
-That means no CORS changes are needed in the backend.
+You deploy one Vercel project from the **repo root**. It holds two things:
+
+- the **frontend**: the Vite build of `client/`, served as static files
+- the **backend**: `hypecast.py` running as a Python function at `api/index.py`
+
+`vercel.json` rewrites `/api/*` and `/audio/*` to that function, so everything runs on one origin.
+You don't need Render or any other host.
 
 ```
-browser ──► your-app.vercel.app ──(rewrite /api, /audio)──► hypecast-api.onrender.com
-                (client/dist)                                   (uvicorn hypecast:app)
+browser ──► your-app.vercel.app ─┬─ static: client/dist
+                                 └─ /api/*, /audio/* ──► api/index.py (Starlette app from hypecast.py)
 ```
 
-> **Before you deploy, rotate your keys.** Make new Gemini, Deepgram and steering tokens,
-> then put them only in the Render dashboard. Never commit them.
+## What's different on Vercel
 
-## 1. Backend on Render
+When `VERCEL=1` is set (Vercel sets it automatically), `hypecast.py` changes two things:
 
-1. In the Render dashboard, go to **New → Blueprint** and pick the `sako-13/hypecast` repo.
-   Render reads `render.yaml`.
-2. When it asks for the secret values, enter `GEMINI_API_KEY`, `DEEPGRAM_API_KEY`,
-   `STEER_URL` and `STEER_TOKEN`.
-3. Wait for the deploy to finish, then check:
-   `https://hypecast-api.onrender.com/api/health` should return `"status":"ok","steering":true`.
-4. If Render gave the service a different URL, change both destinations in
-   `client/vercel.json` to that URL and push.
+- **Audio storage:** WAVs are cached in `/tmp/hypecast-audio`, because the deployment itself is read-only.
+- **Audio delivery:** `audioUrl` is an inline `data:audio/wav;base64,…` URL instead of `/audio/<hash>.wav`.
+  Serverless instances don't share disk, so a later `GET /audio/...` could land on an instance that doesn't have the file.
 
-Plan notes:
-- **Free** instances sleep after about 15 minutes idle. The first request then takes about a minute,
-  and generated audio is lost on restart (it gets regenerated when needed).
-  For a live demo, use **Starter** or open `/api/health` a few minutes beforehand.
-- The start command is `uvicorn hypecast:app --host 0.0.0.0 --port $PORT`.
-  This is the same app object that `python hypecast.py` runs, but bound to Render's port.
+Running it locally (`python hypecast.py`) behaves exactly as before.
+To try Vercel mode locally, run `VERCEL=1 .venv/bin/uvicorn api.index:app --port 10000`.
 
-## 2. Frontend on Vercel
+## Steps
+
+> **Rotate your keys first.** Make new Gemini, Deepgram and steering tokens. Parts of the old ones were exposed.
 
 1. In the Vercel dashboard, go to **Add New → Project** and import `sako-13/hypecast`.
-2. Set **Root Directory = `client`**. Vercel reads `client/vercel.json`, which sets
-   framework Vite, `npm ci`, `npm run build`, output `dist`, and the rewrites.
-3. You don't need any environment variables. Leave `VITE_API_BASE` unset so the app calls
-   `/api` on its own origin.
-4. Deploy, open the site and check that the top bar shows **API ONLINE**.
+   Keep **Root Directory = repo root** (not `client`).
+2. Under **Environment Variables**, add these (Production + Preview):
 
-## Limits to know about
+   | Name | Value |
+   | --- | --- |
+   | `GEMINI_API_KEY` | your new key |
+   | `DEEPGRAM_API_KEY` | your new key |
+   | `STEER_URL` | from intern-steer.deepgram.com/claim |
+   | `STEER_TOKEN` | from the same page |
+   | `GEMINI_MODEL` | `gemini-3.5-flash` |
+   | `HYPECAST_VOICE` | `flux-kit-en` |
+   | `VERCEL_SUPPORT_LARGE_REQUEST_BODY` | `1` (raises the upload limit from 4.5 MB to 20 MiB; this is a Vercel public beta) |
+
+3. Click **Deploy**. Then open `https://<your-app>.vercel.app/api/health`.
+   It should return `"status":"ok","steering":true`. The site's top bar should show **API ONLINE**.
+
+If you deploy from the CLI instead, run `npx vercel` then `npx vercel --prod` from the repo root.
+`.vercelignore` keeps `.env`, `.venv`, `out/` and the local demo clips from being uploaded.
+
+## Limits
 
 | Limit | Value | Effect |
 | --- | --- | --- |
-| Vercel proxy timeout | 120 s until the first response byte | Analysis normally takes 6–20 s. A slow Gemini retry could hit this, and the UI then shows Retry. |
-| Upload size through the Vercel proxy | Not documented for external rewrites (Vercel Functions cap at 4.5 MB) | Clips under 4.5 MB are safest. If larger uploads fail, set `VITE_API_BASE` to the Render URL and add the Vercel domain to the backend's CORS `allow_origins`. |
-| Backend input | MP4/WebM, ≤ 32 MB, ≤ 60 s | Checked in the browser before upload. |
-| Steering gateway | Intermittent `502 engine error` | The UI keeps the analysis and offers "Retry from Steering vocal delivery". Takes that already succeeded are reused, so each retry finishes more of the work. |
+| Function duration | `maxDuration: 300` in `vercel.json` | Analysis normally takes 6–20 s. Gemini's worst case is 2 × 75 s. If your plan caps duration lower, lower this value. |
+| Upload size | 4.5 MB, or 20 MiB with `VERCEL_SUPPORT_LARGE_REQUEST_BODY=1` | Clips above the cap get HTTP 413. The backend's own limit is 32 MB / 60 s. |
+| Response size | 4.5 MB | Inline audio is about 64 KB per second of speech, so 60 s of commentary is about 3.8 MB. |
+| In-memory caches | Per instance | Analysis and WAV caches reset on cold starts, so repeat runs may call Gemini and Deepgram again. |
+| Upstream | Gemini 502/503 and steering `502 engine error` happen intermittently | The UI shows the failed stage with **Retry**. Takes that already succeeded are reused. |
 
 ## Local development (unchanged)
 
@@ -54,6 +64,3 @@ Plan notes:
 .venv/bin/python hypecast.py          # backend on :3001 (reads .env)
 cd client && npm ci && npm run dev    # frontend on :5173, proxies /api and /audio
 ```
-
-`npm run preview` serves the production build with the same proxy, which mirrors the Vercel setup.
-The demo cache in `client/public/demo/` is git-ignored, so it never ships to Vercel.

@@ -1,5 +1,6 @@
 """HypeCast API. Run with .venv/bin/python hypecast.py."""
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -39,7 +40,11 @@ from kit.tts import Tts, SAMPLE_RATE
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
-AUDIO = ROOT / "out" / "audio"
+# On Vercel (VERCEL=1) the deployment is read-only and instances don't share disk:
+# keep WAVs in /tmp as a per-instance cache and return them inline as data: URLs.
+ON_VERCEL = bool(os.getenv("VERCEL"))
+INLINE_AUDIO = ON_VERCEL or os.getenv("HYPECAST_INLINE_AUDIO") == "1"
+AUDIO = Path(os.getenv("HYPECAST_AUDIO_DIR") or ("/tmp/hypecast-audio" if ON_VERCEL else ROOT / "out" / "audio"))
 AUDIO.mkdir(parents=True, exist_ok=True)
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
 VOICE = os.getenv("HYPECAST_VOICE", "flux-kit-en")
@@ -262,7 +267,9 @@ async def synthesize_segment(state, segment, mode, dials, pace):
     if seconds > segment.end - segment.start:
         log.warning("Timing overrun id=%s mode=%s audio=%.3fs window=%.3fs", segment.id,
                     mode, seconds, segment.end - segment.start)
-    return {**segment.model_dump(), "audioUrl":f"/audio/{path.name}", "duration":round(seconds, 4)}
+    url = (f"data:audio/wav;base64,{base64.b64encode(path.read_bytes()).decode()}"
+           if INLINE_AUDIO else f"/audio/{path.name}")
+    return {**segment.model_dump(), "audioUrl":url, "duration":round(seconds, 4)}
 
 async def read_json(request, schema):
     raw = bytearray()
