@@ -1,0 +1,25 @@
+# Render Blueprint for the HypeCast backend (hypecast.py, unchanged).
+# Render → New → Blueprint → pick this repo. Secrets are entered in the Render dashboard.
+services:
+  - type: web
+    name: hypecast-api            # URL becomes https://hypecast-api.onrender.com (update client/vercel.json if it differs)
+    runtime: python
+    plan: free                    # free sleeps after ~15 min idle; first request then takes ~1 min. Use "starter" for demos.
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn hypecast:app --host 0.0.0.0 --port $PORT --timeout-keep-alive 75
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash
+      - key: HYPECAST_VOICE
+        value: flux-kit-en
+      - key: GEMINI_API_KEY
+        sync: false               # prompted in the dashboard, never stored in git
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: STEER_URL
+        sync: false
+      - key: STEER_TOKEN
+        sync: false
